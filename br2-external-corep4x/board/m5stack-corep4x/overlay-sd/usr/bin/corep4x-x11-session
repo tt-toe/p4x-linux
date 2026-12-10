@@ -1,0 +1,35 @@
+#!/bin/sh
+# Start Xfbdev (TinyX/KDrive) on 480x480 /dev/fb0 with auto-detected evdev devices.
+set -eu
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export HOME="/root"
+mkdir -p /root /tmp/.X11-unix
+chmod 1777 /tmp /tmp/.X11-unix
+
+KBD_DEV=""
+TOUCH_DEV=""
+for ev in /sys/class/input/event*; do
+	[ -r "${ev}/device/name" ] || continue
+	name="$(cat "${ev}/device/name")"
+	dev="/dev/input/$(basename "${ev}")"
+	case "${name}" in
+	*Faces*|*Keyboard*)
+		KBD_DEV="${dev}"
+		;;
+	*CST3530*|*Touch*)
+		TOUCH_DEV="${dev}"
+		;;
+	esac
+done
+
+XARGS="-screen 480x480x16 -br -nolisten tcp"
+if [ -n "${KBD_DEV}" ]; then
+	XARGS="${XARGS} -keybd evdev,,device=${KBD_DEV}"
+fi
+if [ -n "${TOUCH_DEV}" ]; then
+	XARGS="${XARGS} -mouse evdev,,device=${TOUCH_DEV}"
+fi
+
+echo "Starting Xfbdev: ${XARGS}"
+exec xinit /etc/X11/xinitrc -- /usr/bin/Xfbdev :0 ${XARGS}

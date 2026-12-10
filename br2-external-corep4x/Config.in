@@ -1,0 +1,5 @@
+# M5Stack CoreP4X external Kconfig menu
+menu "M5Stack CoreP4X packages"
+	source "$BR2_EXTERNAL_COREP4X_PATH/package/dwm/Config.in"
+	source "$BR2_EXTERNAL_COREP4X_PATH/package/st/Config.in"
+endmenu

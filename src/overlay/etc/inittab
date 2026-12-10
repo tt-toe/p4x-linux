@@ -1,0 +1,17 @@
+# M5Stack CoreP4X BusyBox inittab: USB-C console + 480x480 LCD fbcon (tty1)
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
+::sysinit:/bin/mount -t devpts devpts /dev/pts
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+
+# Primary serial/USB-JTAG console
+console::respawn:/sbin/getty -L console 115200 vt100
+
+# 480x480 ST7102 LCD framebuffer console (Faces Keyboard3 input)
+tty1::respawn:/sbin/getty -n -l /bin/sh 38400 tty1 linux
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r

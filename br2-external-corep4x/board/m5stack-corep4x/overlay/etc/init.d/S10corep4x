@@ -1,0 +1,40 @@
+#!/bin/sh
+# CoreP4X early board setup (RTC restore, backlight default, Faces Keyboard3 check)
+
+case "$1" in
+start)
+	# Sync system clock from RX8130CE RTC if present
+	if [ -c /dev/rtc0 ]; then
+		hwclock -s -u 2>/dev/null || true
+	fi
+
+	# Set comfortable default backlight brightness (~50%)
+	if [ -w /sys/class/backlight/backlight/brightness ] && \
+	   [ -r /sys/class/backlight/backlight/max_brightness ]; then
+		max_bl=$(cat /sys/class/backlight/backlight/max_brightness)
+		echo $((max_bl / 2)) > /sys/class/backlight/backlight/brightness 2>/dev/null || true
+	fi
+
+	# Audio defaults: ES8311 DAC resets to 0 (-95.5 dB, inaudible).
+	# DAC -6 dB (179 of 255, 0.5 dB steps, 191 = 0 dB); ES7210 MIC1/MIC2
+	# PGA 30 dB (10). Override later with amixer -c0 cset name=...
+	n=0
+	while [ ! -e /dev/snd/controlC0 ] && [ $n -lt 5 ]; do
+		sleep 1; n=$((n + 1))
+	done
+	if [ -e /dev/snd/controlC0 ] && command -v amixer >/dev/null; then
+		amixer -q -c0 cset name='DAC Playback Volume' 179 2>/dev/null || true
+		amixer -q -c0 cset name='ADC MIC1 Capture Volume' 10 2>/dev/null || true
+		amixer -q -c0 cset name='ADC MIC2 Capture Volume' 10 2>/dev/null || true
+	fi
+	;;
+stop)
+	if [ -c /dev/rtc0 ]; then
+		hwclock -w -u 2>/dev/null || true
+	fi
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac

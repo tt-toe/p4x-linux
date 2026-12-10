@@ -1,0 +1,27 @@
+# Fetched by `make bootstrap` (not redistributed here)
+/esp32-s31-linux-main/
+/src/buildroot/
+# Build outputs and download/firmware caches
+/src/out-*/
+/src/cache/
+__pycache__/
+*.pyc
+
+.claude
+# will have compiled files and executables
+debug
+target
+
+# Others
+.DS_STORE
+*.lock
+*.log*
+.vscode
+*.swp
+*.swo
+\#*
+*.db
+.cache
+**/*~
+._*
+

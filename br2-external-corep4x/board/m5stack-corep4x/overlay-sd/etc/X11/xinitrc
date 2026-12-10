@@ -1,0 +1,13 @@
+#!/bin/sh
+# Default X11 session for M5Stack CoreP4X (480x480) + Faces Keyboard3
+export DISPLAY=:0
+export HOME=/root
+export TERM=st-256color
+
+xsetroot -solid "#18202c" 2>/dev/null || true
+
+# Launch suckless st terminal automatically on startup
+st -f "DejaVu Sans Mono:pixelsize=14" &
+
+# Run suckless dwm as window manager
+exec dwm

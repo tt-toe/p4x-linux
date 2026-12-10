@@ -1,0 +1,1387 @@
+#!/usr/bin/env python3
+"""Idempotently wire CoreP4X kernel drivers into Kconfig and Makefile after patching."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import sys
+
+
+WIRINGS = (
+    (
+        "drivers/gpio/Kconfig",
+        "CONFIG_GPIO_M5IOE1",
+        "GPIO_M5IOE1",
+        "endmenu",
+        (
+            'config GPIO_M5IOE1\n'
+            '\ttristate "M5Stack M5IOE1 (PY32) I2C GPIO and PWM expander"\n'
+            '\tdepends on I2C\n'
+            '\tselect PWM\n'
+            '\thelp\n'
+            '\t  Support for the M5Stack M5IOE1 I2C GPIO/PWM expander on CoreP4X.\n\n'
+        ),
+        "drivers/gpio/Makefile",
+        "obj-$(CONFIG_GPIO_M5IOE1)\t\t+= gpio-m5ioe1.o\n",
+    ),
+    (
+        "drivers/mfd/Kconfig",
+        "CONFIG_MFD_M5PM1",
+        "MFD_M5PM1",
+        "endmenu",
+        (
+            'config MFD_M5PM1\n'
+            '\ttristate "M5Stack M5PM1 PMIC support"\n'
+            '\tdepends on I2C\n'
+            '\thelp\n'
+            '\t  Support for the M5Stack M5PM1 PMIC on CoreP4X.\n\n'
+        ),
+        "drivers/mfd/Makefile",
+        "obj-$(CONFIG_MFD_M5PM1)\t\t+= m5pm1-pmic.o\n",
+    ),
+    (
+        "drivers/input/keyboard/Kconfig",
+        "CONFIG_KEYBOARD_FACES3",
+        "KEYBOARD_FACES3",
+        "endif",
+        (
+            'config KEYBOARD_FACES3\n'
+            '\ttristate "M5Stack Faces Keyboard3 (A003-V3) I2C keyboard"\n'
+            '\tdepends on I2C\n'
+            '\thelp\n'
+            '\t  Support for M5Stack Faces Keyboard3 (A003-V3) in Direct mode.\n\n'
+        ),
+        "drivers/input/keyboard/Makefile",
+        "obj-$(CONFIG_KEYBOARD_FACES3)\t\t+= faces3-kbd.o\n",
+    ),
+    (
+        "drivers/input/touchscreen/Kconfig",
+        "CONFIG_TOUCHSCREEN_CST3530",
+        "TOUCHSCREEN_CST3530",
+        "endif",
+        (
+            'config TOUCHSCREEN_CST3530\n'
+            '\ttristate "Hynitron CST3530 I2C touchscreen"\n'
+            '\tdepends on I2C\n'
+            '\thelp\n'
+            '\t  Support for the Hynitron CST3530 touchscreen on CoreP4X.\n\n'
+        ),
+        "drivers/input/touchscreen/Makefile",
+        "obj-$(CONFIG_TOUCHSCREEN_CST3530)\t+= cst3530.o\n",
+    ),
+    (
+        "drivers/spi/Kconfig",
+        "CONFIG_SPI_ESP32P4_FASTBB",
+        "SPI_ESP32P4_FASTBB",
+        "endif",
+        (
+            'config SPI_ESP32P4_FASTBB\n'
+            '\ttristate "ESP32-P4 fast MMIO bit-bang SPI host"\n'
+            '\tdepends on ARCH_ESPRESSIF || COMPILE_TEST\n'
+            '\thelp\n'
+            '\t  Fast direct-MMIO bit-bang SPI host for ESP32-P4 microSD.\n\n'
+        ),
+        "drivers/spi/Makefile",
+        "obj-$(CONFIG_SPI_ESP32P4_FASTBB)\t+= spi-esp32p4-fastbb.o\n",
+    ),
+    (
+        "sound/soc/codecs/Kconfig",
+        "CONFIG_SND_SOC_ES7210",
+        "SND_SOC_ES7210",
+        "config SND_SOC_ES8311\n",
+        (
+            'config SND_SOC_ES7210\n'
+            '\ttristate "Everest Semi ES7210 ADC"\n'
+            '\tdepends on I2C\n'
+            '\tselect REGMAP_I2C\n\n'
+        ),
+        "sound/soc/codecs/Makefile",
+        "obj-$(CONFIG_SND_SOC_ES7210)\t+= es7210.o\n",
+    ),
+)
+
+
+def insert_before_last(text: str, anchor: str, block: str) -> str:
+    idx = text.rfind(anchor)
+    if idx < 0:
+        return text + "\n" + block
+    return text[:idx] + block + text[idx:]
+
+
+def patch_pinctrl(linux_dir: Path) -> None:
+    p = linux_dir / "drivers" / "pinctrl" / "pinctrl-esp32p4-peripheral.c"
+    if not p.is_file():
+        return
+    text = p.read_text(encoding="utf-8")
+    # i2s0_routes order: MCLK, BCK, WS, SD in (from ES7210 SDOUT1 = G5),
+    # SD out (to ES8311 DSDIN = G3). Rewrite a tree patched with the SD pins
+    # swapped so re-running the hook on an existing build tree converges.
+    old_i2s = "static const unsigned int corep4x_i2s0_pins[] = { 2, 6, 4, 3, 5 };\n"
+    new_i2s = ("static const unsigned int corep4x_i2s0_pins[] = { 2, 6, 4, 5, 3 };"
+               "\t/* MCLK BCK WS DIN(ES7210) DOUT(ES8311) */\n")
+    if old_i2s in text:
+        text = text.replace(old_i2s, new_i2s, 1)
+        p.write_text(text, encoding="utf-8")
+    if "corep4x_i2c0_pins" in text:
+        return
+
+    pin_anchor = "static const unsigned int display_i2c_pins[] = { 7, 8 };\t/* SDA, SCL */\n"
+    pin_add = (
+        pin_anchor
+        + "/* M5Stack CoreP4X pin assignments (verified from M5CoreP4X-UserDemo) */\n"
+        + "static const unsigned int corep4x_i2c0_pins[] = { 11, 9 };\t/* SDA, SCL */\n"
+        + "static const unsigned int corep4x_i2c1_pins[] = { 18, 16 };\t/* PORT.A SDA, SCL */\n"
+        + "static const unsigned int corep4x_emac_rmii_pins[] = { 32, 28, 29, 30, 33, 41, 35 };\n"
+        + "static const unsigned int corep4x_emac_mdio_pins[] = { 31, 36 };\n"
+        + "static const unsigned int corep4x_i2s0_pins[] = { 2, 6, 4, 5, 3 };"
+        + "\t/* MCLK BCK WS DIN(ES7210) DOUT(ES8311) */\n"
+        + "static const unsigned int corep4x_sdmmc1_pins[] = { 43, 44, 45, 46, 47, 48 };\n"
+    )
+    if pin_anchor not in text:
+        raise RuntimeError("pinctrl anchor (display_i2c_pins) not found")
+    text = text.replace(pin_anchor, pin_add, 1)
+
+    grp_anchor = '\t{ "i2c0", display_i2c_pins, i2c0_routes, ARRAY_SIZE(display_i2c_pins) },\n'
+    grp_add = (
+        grp_anchor
+        + '\t{ "corep4x-i2c0", corep4x_i2c0_pins, i2c0_routes, ARRAY_SIZE(corep4x_i2c0_pins) },\n'
+        + '\t{ "corep4x-i2c1", corep4x_i2c1_pins, i2c1_routes, ARRAY_SIZE(corep4x_i2c1_pins) },\n'
+        + '\t{ "corep4x-emac-rmii", corep4x_emac_rmii_pins, emac_rmii_routes,\n'
+        + '\t  ARRAY_SIZE(corep4x_emac_rmii_pins), true, 3 },\n'
+        + '\t{ "corep4x-emac-mdio", corep4x_emac_mdio_pins, emac_mdio_routes,\n'
+        + '\t  ARRAY_SIZE(corep4x_emac_mdio_pins) },\n'
+        + '\t{ "corep4x-i2s0", corep4x_i2s0_pins, i2s0_routes, ARRAY_SIZE(corep4x_i2s0_pins) },\n'
+        + '\t{ "corep4x-sdmmc1", corep4x_sdmmc1_pins, sdmmc1_routes, ARRAY_SIZE(corep4x_sdmmc1_pins) },\n'
+    )
+    if grp_anchor not in text:
+        raise RuntimeError("pinctrl anchor (p4_groups i2c0) not found")
+    text = text.replace(grp_anchor, grp_add, 1)
+
+    of_anchor = '\t{ .compatible = "waveshare,esp32p4-wifi6-dev-kit-peripheral-pinctrl" },\n'
+    of_add = of_anchor + '\t{ .compatible = "m5stack,corep4x-peripheral-pinctrl" },\n'
+    if of_anchor not in text:
+        raise RuntimeError("pinctrl anchor (of_match) not found")
+    text = text.replace(of_anchor, of_add, 1)
+
+    p.write_text(text, encoding="utf-8")
+
+
+def patch_esp32p4fb(linux_dir: Path) -> None:
+    p = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4fb.c"
+    if not p.is_file():
+        return
+    text = p.read_text(encoding="utf-8")
+    if "p4_fb_active_width" in text:
+        return
+
+    macro_block = (
+        "#define P4_FB_BASE 0x49000000U\n"
+        "#define P4_FB_SIZE 0x001c2000U\n"
+        "#define P4_FB_WIDTH 720U\n"
+        "#define P4_FB_HEIGHT 1280U\n"
+        "#define P4_FB_STRIDE 1440U\n"
+    )
+    dyn_block = (
+        "#define P4_FB_BASE 0x49000000U\n"
+        "static u32 p4_fb_active_size = 0x001c2000U;\n"
+        "static u32 p4_fb_active_width = 720U;\n"
+        "static u32 p4_fb_active_height = 1280U;\n"
+        "static u32 p4_fb_active_stride = 1440U;\n"
+        "#define P4_FB_SIZE p4_fb_active_size\n"
+        "#define P4_FB_WIDTH p4_fb_active_width\n"
+        "#define P4_FB_HEIGHT p4_fb_active_height\n"
+        "#define P4_FB_STRIDE p4_fb_active_stride\n"
+    )
+    if macro_block not in text:
+        raise RuntimeError("esp32p4fb macro block not found")
+    text = text.replace(macro_block, dyn_block, 1)
+
+    geom_old = (
+        "\tif (reg[0] != P4_FB_BASE || reg[1] != P4_FB_SIZE ||\n"
+        "\t    width != P4_FB_WIDTH || height != P4_FB_HEIGHT ||\n"
+        "\t    stride != P4_FB_STRIDE || strcmp(format, \"r5g6b5\")) {"
+    )
+    geom_new = (
+        "\tif (reg[0] != P4_FB_BASE || strcmp(format, \"r5g6b5\") ||\n"
+        "\t    stride != width * 2 || reg[1] < stride * height ||\n"
+        "\t    !((width == 720 && height == 1280) || (width == 480 && height == 480))) {"
+    )
+    if geom_old not in text:
+        raise RuntimeError("esp32p4fb geometry check not found")
+    text = text.replace(geom_old, geom_new, 1)
+
+    set_anchor = "\tif (interrupts[0] != 24 || interrupts[1] != IRQ_TYPE_LEVEL_HIGH) {"
+    set_new = (
+        "\tp4_fb_active_width = width;\n"
+        "\tp4_fb_active_height = height;\n"
+        "\tp4_fb_active_stride = stride;\n"
+        "\tp4_fb_active_size = reg[1];\n"
+        "\tif (interrupts[0] != 24 || interrupts[1] != IRQ_TYPE_LEVEL_HIGH) {"
+    )
+    if set_anchor not in text:
+        raise RuntimeError("esp32p4fb interrupt check not found")
+    text = text.replace(set_anchor, set_new, 1)
+
+    buf_old = "\tinfo->screen_buffer = (void *)(unsigned long)P4_FB_BASE;"
+    buf_new = (
+        "\tinfo->screen_buffer = IS_ENABLED(CONFIG_MMU) ?\n"
+        "\t\tdevm_memremap(&pdev->dev, P4_FB_BASE, P4_FB_SIZE, MEMREMAP_WB) :\n"
+        "\t\t(void *)(unsigned long)P4_FB_BASE;\n"
+        "\tif (IS_ERR_OR_NULL(info->screen_buffer)) {\n"
+        "\t\tret = -ENOMEM;\n"
+        "\t\tgoto release;\n"
+        "\t}"
+    )
+    if buf_old in text:
+        text = text.replace(buf_old, buf_new, 1)
+
+    # Enable /dev/fb0 mmap with periodic 50 ms dcache writeback ticker for TinyX/Xfbdev
+    if "mmap_flush_work" not in text:
+        inc_old = "#include <linux/uaccess.h>\n"
+        inc_new = (
+            inc_old
+            + "#include <linux/atomic.h>\n"
+            + "#include <linux/mm.h>\n"
+            + "#include <linux/workqueue.h>\n"
+        )
+        if inc_old in text:
+            text = text.replace(inc_old, inc_new, 1)
+
+        struct_old = "\tint irq;\n"
+        struct_new = (
+            "\tint irq;\n"
+            "\tstruct delayed_work mmap_flush_work;\n"
+            "\tatomic_t mmap_active;\n"
+        )
+        if struct_old in text:
+            text = text.replace(struct_old, struct_new, 1)
+
+        mmap_old = (
+            "static int p4_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)\n"
+            "{\n"
+            "\t/* Userspace stores would bypass dirty-range writeback. */\n"
+            "\treturn -ENODEV;\n"
+            "}"
+        )
+        mmap_new = (
+            "static void p4_fb_mmap_flush_fn(struct work_struct *work)\n"
+            "{\n"
+            "\tstruct p4_fb *fb = container_of(work, struct p4_fb, mmap_flush_work.work);\n"
+            "\tif (!atomic_read(&fb->mmap_active) || p4_fb_unavailable(fb))\n"
+            "\t\treturn;\n"
+            "\tp4_fb_flush(fb->info, 0, P4_FB_SIZE);\n"
+            "\tschedule_delayed_work(&fb->mmap_flush_work, msecs_to_jiffies(50));\n"
+            "}\n\n"
+            "static void p4_fb_vma_open(struct vm_area_struct *vma)\n"
+            "{\n"
+            "\tstruct p4_fb *fb = vma->vm_private_data;\n"
+            "\tif (fb && atomic_inc_return(&fb->mmap_active) == 1)\n"
+            "\t\tschedule_delayed_work(&fb->mmap_flush_work, msecs_to_jiffies(50));\n"
+            "}\n\n"
+            "static void p4_fb_vma_close(struct vm_area_struct *vma)\n"
+            "{\n"
+            "\tstruct p4_fb *fb = vma->vm_private_data;\n"
+            "\tif (fb && atomic_dec_and_test(&fb->mmap_active))\n"
+            "\t\tp4_fb_flush(fb->info, 0, P4_FB_SIZE);\n"
+            "}\n\n"
+            "static const struct vm_operations_struct p4_fb_vm_ops = {\n"
+            "\t.open = p4_fb_vma_open,\n"
+            "\t.close = p4_fb_vma_close,\n"
+            "};\n\n"
+            "static int p4_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)\n"
+            "{\n"
+            "\tstruct p4_fb *fb = info->par;\n"
+            "\tunsigned long size = vma->vm_end - vma->vm_start;\n"
+            "\tunsigned long off = vma->vm_pgoff << PAGE_SHIFT;\n"
+            "\tint ret;\n\n"
+            "\tif (p4_fb_unavailable(fb))\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (off >= P4_FB_SIZE || size > P4_FB_SIZE - off)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tret = remap_pfn_range(vma, vma->vm_start,\n"
+            "\t\t\t      (P4_FB_BASE >> PAGE_SHIFT) + vma->vm_pgoff,\n"
+            "\t\t\t      size, vma->vm_page_prot);\n"
+            "\tif (ret)\n"
+            "\t\treturn ret;\n"
+            "\tvma->vm_private_data = fb;\n"
+            "\tvma->vm_ops = &p4_fb_vm_ops;\n"
+            "\tp4_fb_vma_open(vma);\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        if mmap_old in text:
+            text = text.replace(mmap_old, mmap_new, 1)
+
+        destroy_old = "\tesp32p4_dsi_destroy(fb->dsi);\n"
+        destroy_new = (
+            "\tatomic_set(&fb->mmap_active, 0);\n"
+            "\tcancel_delayed_work_sync(&fb->mmap_flush_work);\n"
+            "\tesp32p4_dsi_destroy(fb->dsi);\n"
+        )
+        if destroy_old in text:
+            text = text.replace(destroy_old, destroy_new, 1)
+
+        init_old = "\tinfo->var.vmode = FB_VMODE_NONINTERLACED;\n"
+        init_new = (
+            "\tinfo->var.vmode = FB_VMODE_NONINTERLACED;\n"
+            "\tatomic_set(&fb->mmap_active, 0);\n"
+            "\tINIT_DELAYED_WORK(&fb->mmap_flush_work, p4_fb_mmap_flush_fn);\n"
+        )
+        if init_old in text:
+            text = text.replace(init_old, init_new, 1)
+
+    p.write_text(text, encoding="utf-8")
+
+    # Allow FB_ESP32P4 and FB_ESP32P4_DSI to build on ESP32-P4 MMU kernels
+    kcfg = linux_dir / "drivers" / "video" / "fbdev" / "Kconfig"
+    if kcfg.is_file():
+        ktext = kcfg.read_text(encoding="utf-8")
+        knew = ktext.replace(
+            "depends on FB && OF && SOC_ESP32P4 && !MMU",
+            "depends on FB && OF && SOC_ESP32P4",
+        )
+        if knew != ktext:
+            kcfg.write_text(knew, encoding="utf-8")
+
+
+def _sub_once(text: str, marker: str, old: str, new: str, what: str) -> str:
+    """Replace ``old`` with ``new`` once unless ``marker`` is already present."""
+    if marker in text:
+        return text
+    if old not in text:
+        raise RuntimeError(f"esp32p4-dsi.c anchor not found: {what}")
+    return text.replace(old, new, 1)
+
+
+USJ_EARLY_H = """/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * ESP32-P4 raw USB-Serial-JTAG output for bring-up before any console.
+ * M5Stack CoreP4X exposes only the USB-Serial-JTAG port on USB-C.
+ */
+#ifndef _ASM_RISCV_ESP32P4_USJ_EARLY_H
+#define _ASM_RISCV_ESP32P4_USJ_EARLY_H
+
+#ifdef CONFIG_SOC_ESP32P4
+static inline void p4_usj_early_putc(char c)
+{
+	volatile unsigned int *usj = (volatile unsigned int *)0x500d2000UL;
+	unsigned int guard = 1u << 22;
+
+	/* EP1_CONF bit1: IN endpoint free. Never block without a host. */
+	while (!(usj[1] & 2))
+		if (!--guard)
+			return;
+	usj[0] = (unsigned char)c;
+	if (c == '\\n')
+		usj[1] = 1;	/* WR_DONE */
+}
+#endif
+#endif
+"""
+
+USJ_BOOTCON_C = """
+/*
+ * ESP32-P4 boot console over USB-Serial-JTAG. Mirrors printk from setup_arch
+ * until the esp32_acm (ttyGS) console registers, so faults in early
+ * initcalls are visible on boards whose only debug port is the USB-C
+ * Serial/JTAG (M5Stack CoreP4X). MMIO is reachable at its physical address.
+ */
+#include <linux/console.h>
+#include <asm/esp32p4_usj_early.h>
+
+static void p4_usj_bootcon_write(struct console *con, const char *s,
+				 unsigned int n)
+{
+	while (n--) {
+		if (*s == '\\n')
+			p4_usj_early_putc('\\r');
+		p4_usj_early_putc(*s++);
+	}
+	writel(1, (void __iomem *)0x500d2004UL);
+}
+
+static struct console p4_usj_bootcon = {
+	.name	= "p4usj",
+	.write	= p4_usj_bootcon_write,
+	.flags	= CON_PRINTBUFFER | CON_BOOT,
+	.index	= -1,
+};
+
+void __init p4_usj_bootcon_register(void)
+{
+	register_console(&p4_usj_bootcon);
+}
+"""
+
+
+def patch_esp32p4_rev3(linux_dir: Path) -> None:
+    """ESP32-P4 rev3.x (M5Stack CoreP4X ESP32-P4NRW32X) support.
+
+    The base kernel only accepts the rev1.3 firmware handoff. rev3.x uses the
+    standard CLIC CSRs (mintstatus 0xfb1, mintthresh 0x347, ESP-IDF
+    soc/esp32p4/include/soc/interrupt_reg.h); entry.S and the CLIC driver
+    already carry that path behind esp32p4_clic_rev1. The DT advertises the
+    silicon with /chosen/espressif,chip-revision = <300>.
+    """
+    cache = linux_dir / "drivers" / "cache" / "esp32p4_cache.c"
+    if cache.is_file():
+        text = cache.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "rev >= 300 && rev < 400",
+            "\tif (rev != 103)\n"
+            "\t\tpanic(\"P4 cache setup requires chip revision 1.3\");\n"
+            "\tesp32p4_clic_rev1 = 1;\n",
+            "\t/*\n"
+            "\t * rev1.3: non-standard CLIC (mintstatus at CSR 0x346, MMIO threshold).\n"
+            "\t * rev3.x: standard CLIC (mintstatus 0xfb1, mintthresh CSR 0x347).\n"
+            "\t * The cache-sync register ABI is identical on both.\n"
+            "\t */\n"
+            "\tif (rev == 103)\n"
+            "\t\tesp32p4_clic_rev1 = 1;\n"
+            "\telse if (rev >= 300 && rev < 400)\n"
+            "\t\tesp32p4_clic_rev1 = 0;\n"
+            "\telse\n"
+            "\t\tpanic(\"P4 cache setup requires chip revision 1.3 or 3.x\");\n",
+            "esp32p4_cache revision gate")
+        cache.write_text(text, encoding="utf-8")
+
+    irq = linux_dir / "drivers" / "irqchip" / "irq-esp-clic-p4.c"
+    if irq.is_file():
+        text = irq.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "esp32p4_clic_rev1 = revision == 103;",
+            "\tif (ret || revision != 103) {\n"
+            "\t\tpr_err(\"requires an explicit, verified revision 1.3 firmware handoff\\n\");\n"
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\tesp32p4_clic_rev1 = 1;\n",
+            "\tif (ret || (revision != 103 && (revision < 300 || revision >= 400))) {\n"
+            "\t\tpr_err(\"requires an explicit, verified revision 1.3 or 3.x firmware handoff\\n\");\n"
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\tesp32p4_clic_rev1 = revision == 103;\n",
+            "CLIC revision gate")
+        text = _sub_once(
+            text, "esp32p4_clic_rev1 ? \"rev1\" : \"standard\"",
+            "\tpr_info(\"revision 1.3, hart-relative CLIC, two hardware IPI doorbells\\n\");\n",
+            "\tpr_info(\"revision %u.%u, hart-relative %s CLIC, two hardware IPI doorbells\\n\",\n"
+            "\t\trevision / 100, revision % 100,\n"
+            "\t\tesp32p4_clic_rev1 ? \"rev1\" : \"standard\");\n",
+            "CLIC banner")
+        irq.write_text(text, encoding="utf-8")
+
+    # USB-Serial-JTAG boot console (printk visible before ttyGS0 registers).
+    hdr = linux_dir / "arch" / "riscv" / "include" / "asm" / "esp32p4_usj_early.h"
+    if hdr.parent.is_dir():
+        hdr.write_text(USJ_EARLY_H, encoding="utf-8")
+    dbg = linux_dir / "arch" / "riscv" / "kernel" / "esp32p4_debug.c"
+    if dbg.is_file():
+        text = dbg.read_text(encoding="utf-8")
+        if "p4_usj_bootcon_register" not in text:
+            dbg.write_text(text + USJ_BOOTCON_C, encoding="utf-8")
+    setup = linux_dir / "arch" / "riscv" / "kernel" / "setup.c"
+    if setup.is_file():
+        text = setup.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "p4_usj_bootcon_register();", "\tparse_early_param();\n",
+            "\tparse_early_param();\n"
+            "#ifdef CONFIG_SOC_ESP32P4\n"
+            "\t{\n"
+            "\t\textern void p4_usj_bootcon_register(void);\n\n"
+            "\t\tp4_usj_bootcon_register();\n"
+            "\t}\n"
+            "#endif\n",
+            "setup_arch bootcon")
+        setup.write_text(text, encoding="utf-8")
+
+
+
+def patch_esp32p4_smp_rev3(linux_dir: Path) -> None:
+    """Dual-core (SMP) bring-up on ESP32-P4 rev3.x.
+
+    Verified on CoreP4X (rev v3.2), together with the SPL's rev3.1+ DCDC
+    feedback selection (board/m5stack-corep4x/firmware/):
+      * no Zcmp: ESP-IDF never builds rev3.x code with Zcmp by default
+        (SOC_CPU_ZCMP_WORKAROUND / _PUSH_REVERSED / _POPRET_ISSUE);
+      * HP_SYS_CLKRST_CPU_WAITI_CTRL0: both cores vote for WFI clock gating
+        (Chip Revision v3.x User Guide 1.8; ESP-IDF system_early_init());
+      * CPU1 re-enters the ROM through a clean global reset, and its private
+        L1 ICache is invalidated while it is held in reset.
+    """
+    mk = linux_dir / "arch" / "riscv" / "Makefile"
+    if mk.is_file():
+        text = mk.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "Like ESP-IDF on rev3.x, build with Zcb/Zcmt only.",
+            "riscv-march-y := $(riscv-march-y)_zcb_zcmp_zcmt_zicntr_zihpm\n",
+            "# ESP32-P4 has Zcmp hardware issues (ESP-IDF SOC_CPU_ZCMP_WORKAROUND:\n"
+            "# an interrupt can be taken with mstatus.MIE=0 around Zcmp sequences).\n"
+            "# Like ESP-IDF on rev3.x, build with Zcb/Zcmt only.\n"
+            "riscv-march-y := $(riscv-march-y)_zcb_zcmt_zicntr_zihpm\n",
+            "riscv march (drop Zcmp)")
+        mk.write_text(text, encoding="utf-8")
+
+    smp = linux_dir / "arch" / "riscv" / "kernel" / "esp32p4_smp.c"
+    if not smp.is_file():
+        return
+    text = smp.read_text(encoding="utf-8")
+    text = _sub_once(
+        text, "#include <linux/soc/espressif/esp32p4.h>",
+        "#include <asm/smp.h>\n",
+        "#include <asm/smp.h>\n#include <linux/soc/espressif/esp32p4.h>\n",
+        "esp32p4_smp include")
+    text = _sub_once(
+        text, "P4_CPU_WAITI_CTRL0",
+        "#define P4_SECONDARY_ARGS\t0x50108100u\n",
+        "#define P4_SECONDARY_ARGS\t0x50108100u\n"
+        "/* rev3.x: HP_SYS_CLKRST_CPU_WAITI_CTRL0 (Chip Revision v3.x User Guide 1.8) */\n"
+        "#define P4_CPU_WAITI_CTRL0\t0x500e60f4u\n"
+        "#define P4_CORE0_WAITI_ICG_EN\tBIT(0)\n"
+        "#define P4_CORE1_WAITI_ICG_EN\tBIT(1)\n"
+        "/* Mask-ROM cache API (same address on ECO0-7). */\n"
+        "#define P4_ROM_CACHE_INVALIDATE_ALL\t0x4fc00404u\n"
+        "#define P4_CACHE_MAP_L1_ICACHE_1\tBIT(1)\n",
+        "esp32p4_smp defines")
+    release = (
+        "\twritel(readl(clock) | P4_CORE1_CLK_EN, clock);\n"
+        "\trom_boot_addr(P4_SECONDARY_LPRAM);\n"
+    )
+    text = _sub_once(
+        text, "P4_CORE1_WAITI_ICG_EN,", release,
+        "\tif (!esp32p4_clic_rev1) {\n"
+        "\t\t/*\n"
+        "\t\t * rev3.x gates shared CPU-subsystem clocks on WFI. Both cores\n"
+        "\t\t * must vote, or a WFI on CPU0 alone gates clocks under a\n"
+        "\t\t * running CPU1 (ESP-IDF system_early_init()).\n"
+        "\t\t */\n"
+        "\t\twritel(readl((void __iomem *)P4_CPU_WAITI_CTRL0) |\n"
+        "\t\t       P4_CORE0_WAITI_ICG_EN | P4_CORE1_WAITI_ICG_EN,\n"
+        "\t\t       (void __iomem *)P4_CPU_WAITI_CTRL0);\n"
+        "\t\t/* The rev3.x ROM may already run CPU1: reset it cleanly. */\n"
+        "\t\twritel(readl(reset) | P4_CORE1_RESET, reset);\n"
+        "\t\tudelay(10);\n"
+        "\t\t/*\n"
+        "\t\t * Each HP core has a private L1 ICache that the boot chain\n"
+        "\t\t * does not invalidate for CPU1; stale lines make CPU1 execute\n"
+        "\t\t * mis-assembled instructions from XIP flash.\n"
+        "\t\t */\n"
+        "\t\t((int (*)(u32))P4_ROM_CACHE_INVALIDATE_ALL)(P4_CACHE_MAP_L1_ICACHE_1);\n"
+        "\t}\n" + release,
+        "CPU1 release sequence")
+    smp.write_text(text, encoding="utf-8")
+
+
+PMP_ACCESSORS_32 = """/*
+ * PMP CSR access for up to 32 entries: ESP32-P4 rev3.x implements 32
+ * (Chip Revision v3.x User Guide 1.1), rev1.x 16. CSR numbers are
+ * contiguous: pmpcfgN = 0x3a0 + N, pmpaddrN = 0x3b0 + N.
+ */
+#define P4_PMP_CASE_W(n, base, v) case n: csr_write((base) + (n), (v)); break
+#define P4_PMP_CASE_R(n, base) case n: return csr_read((base) + (n))
+
+static inline unsigned int p4_pmp_nr_impl(void)
+{
+	return esp32p4_clic_rev1 ? 16U : P4_PMP_SLOTS;
+}
+
+static inline unsigned int p4_pmp_cfg_words(void)
+{
+	return p4_pmp_nr_impl() / 4U;
+}
+
+static inline void p4_write_pmpaddr(int idx, u32 val)
+{
+	switch (idx) {
+	P4_PMP_CASE_W(0, CSR_PMPADDR0, val);  P4_PMP_CASE_W(1, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(2, CSR_PMPADDR0, val);  P4_PMP_CASE_W(3, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(4, CSR_PMPADDR0, val);  P4_PMP_CASE_W(5, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(6, CSR_PMPADDR0, val);  P4_PMP_CASE_W(7, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(8, CSR_PMPADDR0, val);  P4_PMP_CASE_W(9, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(10, CSR_PMPADDR0, val); P4_PMP_CASE_W(11, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(12, CSR_PMPADDR0, val); P4_PMP_CASE_W(13, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(14, CSR_PMPADDR0, val); P4_PMP_CASE_W(15, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(16, CSR_PMPADDR0, val); P4_PMP_CASE_W(17, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(18, CSR_PMPADDR0, val); P4_PMP_CASE_W(19, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(20, CSR_PMPADDR0, val); P4_PMP_CASE_W(21, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(22, CSR_PMPADDR0, val); P4_PMP_CASE_W(23, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(24, CSR_PMPADDR0, val); P4_PMP_CASE_W(25, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(26, CSR_PMPADDR0, val); P4_PMP_CASE_W(27, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(28, CSR_PMPADDR0, val); P4_PMP_CASE_W(29, CSR_PMPADDR0, val);
+	P4_PMP_CASE_W(30, CSR_PMPADDR0, val); P4_PMP_CASE_W(31, CSR_PMPADDR0, val);
+	default: break;
+	}
+}
+
+static u32 p4_read_pmpaddr(unsigned int slot)
+{
+	switch (slot) {
+	P4_PMP_CASE_R(0, CSR_PMPADDR0);  P4_PMP_CASE_R(1, CSR_PMPADDR0);
+	P4_PMP_CASE_R(2, CSR_PMPADDR0);  P4_PMP_CASE_R(3, CSR_PMPADDR0);
+	P4_PMP_CASE_R(4, CSR_PMPADDR0);  P4_PMP_CASE_R(5, CSR_PMPADDR0);
+	P4_PMP_CASE_R(6, CSR_PMPADDR0);  P4_PMP_CASE_R(7, CSR_PMPADDR0);
+	P4_PMP_CASE_R(8, CSR_PMPADDR0);  P4_PMP_CASE_R(9, CSR_PMPADDR0);
+	P4_PMP_CASE_R(10, CSR_PMPADDR0); P4_PMP_CASE_R(11, CSR_PMPADDR0);
+	P4_PMP_CASE_R(12, CSR_PMPADDR0); P4_PMP_CASE_R(13, CSR_PMPADDR0);
+	P4_PMP_CASE_R(14, CSR_PMPADDR0); P4_PMP_CASE_R(15, CSR_PMPADDR0);
+	P4_PMP_CASE_R(16, CSR_PMPADDR0); P4_PMP_CASE_R(17, CSR_PMPADDR0);
+	P4_PMP_CASE_R(18, CSR_PMPADDR0); P4_PMP_CASE_R(19, CSR_PMPADDR0);
+	P4_PMP_CASE_R(20, CSR_PMPADDR0); P4_PMP_CASE_R(21, CSR_PMPADDR0);
+	P4_PMP_CASE_R(22, CSR_PMPADDR0); P4_PMP_CASE_R(23, CSR_PMPADDR0);
+	P4_PMP_CASE_R(24, CSR_PMPADDR0); P4_PMP_CASE_R(25, CSR_PMPADDR0);
+	P4_PMP_CASE_R(26, CSR_PMPADDR0); P4_PMP_CASE_R(27, CSR_PMPADDR0);
+	P4_PMP_CASE_R(28, CSR_PMPADDR0); P4_PMP_CASE_R(29, CSR_PMPADDR0);
+	P4_PMP_CASE_R(30, CSR_PMPADDR0); P4_PMP_CASE_R(31, CSR_PMPADDR0);
+	default: return 0;
+	}
+}
+
+static inline u32 p4_read_pmpcfg(int word)
+{
+	switch (word) {
+	P4_PMP_CASE_R(0, CSR_PMPCFG0); P4_PMP_CASE_R(1, CSR_PMPCFG0);
+	P4_PMP_CASE_R(2, CSR_PMPCFG0); P4_PMP_CASE_R(3, CSR_PMPCFG0);
+	P4_PMP_CASE_R(4, CSR_PMPCFG0); P4_PMP_CASE_R(5, CSR_PMPCFG0);
+	P4_PMP_CASE_R(6, CSR_PMPCFG0); P4_PMP_CASE_R(7, CSR_PMPCFG0);
+	default: return 0;
+	}
+}
+
+static inline void p4_write_pmpcfg(int word, u32 val)
+{
+	switch (word) {
+	P4_PMP_CASE_W(0, CSR_PMPCFG0, val); P4_PMP_CASE_W(1, CSR_PMPCFG0, val);
+	P4_PMP_CASE_W(2, CSR_PMPCFG0, val); P4_PMP_CASE_W(3, CSR_PMPCFG0, val);
+	P4_PMP_CASE_W(4, CSR_PMPCFG0, val); P4_PMP_CASE_W(5, CSR_PMPCFG0, val);
+	P4_PMP_CASE_W(6, CSR_PMPCFG0, val); P4_PMP_CASE_W(7, CSR_PMPCFG0, val);
+	default: break;
+	}
+}
+"""
+
+
+def patch_esp32p4_pmp32(linux_dir: Path) -> None:
+    """Use all 32 PMP entries of ESP32-P4 rev3.x for the MMU emulation."""
+    hdr = linux_dir / "arch" / "riscv" / "include" / "asm" / "esp32p4_pmp_range.h"
+    mmu = linux_dir / "arch" / "riscv" / "mm" / "esp32p4_mmu.c"
+    if not hdr.is_file() or not mmu.is_file():
+        return
+    text = hdr.read_text(encoding="utf-8")
+    text = _sub_once(
+        text, "#define P4_PMP_SLOTS\t\t32U",
+        "#define P4_PMP_SLOTS\t\t16U\n",
+        "/* Compile-time maximum; rev1.x implements 16, rev3.x 32 (runtime). */\n"
+        "#define P4_PMP_SLOTS\t\t32U\n",
+        "P4_PMP_SLOTS")
+    hdr.write_text(text, encoding="utf-8")
+
+    text = mmu.read_text(encoding="utf-8")
+    if "p4_pmp_nr_impl" not in text:
+        start = text.index("static inline void p4_write_pmpaddr(int idx, u32 val)")
+        end = text.index("static void p4_pmp_clear_slot(int idx)")
+        text = text[:start] + PMP_ACCESSORS_32 + "\n" + text[end:]
+        if "#include <linux/soc/espressif/esp32p4.h>" not in text:
+            text = text.replace("#include <asm/esp32p4_mmu.h>\n",
+                                "#include <asm/esp32p4_mmu.h>\n#include <linux/soc/espressif/esp32p4.h>\n", 1)
+    text = _sub_once(
+        text, "for (word = 0; word < p4_pmp_cfg_words(); word++)\n\t\tp4_write_pmpcfg",
+        "\tfor (word = 0; word < P4_PMP_CFG_WORDS; word++)\n\t\tp4_write_pmpcfg(word, state->pmp_cfg_static[word]);\n",
+        "\tfor (word = 0; word < p4_pmp_cfg_words(); word++)\n\t\tp4_write_pmpcfg(word, state->pmp_cfg_static[word]);\n",
+        "clear_dyn loop")
+    text = _sub_once(
+        text, "GENMASK(p4_pmp_nr_impl() - 1, 0)",
+        "\tunsigned long available = GENMASK(P4_PMP_SLOTS - 1, 0);\n",
+        "\tunsigned long available = GENMASK(p4_pmp_nr_impl() - 1, 0);\n",
+        "init_cpu available")
+    text = _sub_once(
+        text, "for (word = 0; word < p4_pmp_cfg_words(); word++) {",
+        "\tfor (word = 0; word < P4_PMP_CFG_WORDS; word++) {\n\t\tu32 cfg = p4_read_pmpcfg(word);\n",
+        "\tfor (word = 0; word < p4_pmp_cfg_words(); word++) {\n\t\tu32 cfg = p4_read_pmpcfg(word);\n",
+        "init_cpu cfg loop")
+    text = _sub_once(
+        text, "dynamic PMP slots on CPU%u",
+        "\tp4_pmp_table_reset(&state->pmp_table, state->pmp_nr_slots);\n\n\tasm volatile(\"fence iorw, iorw\" ::: \"memory\");\n}\n",
+        "\tp4_pmp_table_reset(&state->pmp_table, state->pmp_nr_slots);\n"
+        "\tpr_info(\"esp32p4-mmu: %u of %u PMP entries used as dynamic PMP slots on CPU%u\\n\",\n"
+        "\t\tstate->pmp_nr_slots, p4_pmp_nr_impl(), cpu);\n\n"
+        "\tasm volatile(\"fence iorw, iorw\" ::: \"memory\");\n}\n",
+        "init_cpu report")
+    mmu.write_text(text, encoding="utf-8")
+
+
+def patch_esp32p4_usbphy_rev3(linux_dir: Path) -> None:
+    """ESP32-P4 rev3.x OTG-HS PHY: software D+/D- 15k host pulldowns.
+
+    ESP-IDF usb_utmi_ll_enable_data_pulldowns(): "On ESP32-P4 v3+, pulldowns
+    are no longer controlled by USB-OTG peripheral and must be controlled by
+    software via LP_SYS registers" (LP_SYS.hp_usb_otghs_phy_ctrl bits 1/2).
+    Without them a host port with nothing attached reports a phantom
+    full-speed connect and XactErr.
+    """
+    phy = linux_dir / "drivers" / "phy" / "phy-espressif-usb.c"
+    if not phy.is_file():
+        return
+    text = phy.read_text(encoding="utf-8")
+    anchor = "static const struct of_device_id espressif_usb_phy_of_match[] = {\n"
+    text = _sub_once(
+        text, "esp32p4_rev3_phy", anchor,
+        "/* P4 rev3.x: D+/D- host pulldowns in LP_SYS.HP_USB_OTGHS_PHY_CTRL[2:1]. */\n"
+        "static const struct espressif_usb_phy_variant esp32p4_rev3_phy = {\n"
+        "\t.refclk = ESP32P4_USB_PHYREF_CLK_EN,\n"
+        "\t.phy_reset = ESP32P4_USB_PHY_RST_EN,\n"
+        "\t.core_reset = ESP32P4_USB_CORE_RST_EN,\n"
+        "\t.suspendm = ESP32P4_USB_OTG_SUSPENDM,\n"
+        "\t.pulldowns = BIT(1) | BIT(2),\n"
+        "\t.external_bus_clock = true,\n"
+        "};\n\n" + anchor,
+        "rev3 PHY variant")
+    text = _sub_once(
+        text, '"espressif,esp32p4-rev3-usb-phy"',
+        '\t{ .compatible = "espressif,esp32p4-rev1-usb-phy", .data = &esp32p4_rev1_phy },\n',
+        '\t{ .compatible = "espressif,esp32p4-rev1-usb-phy", .data = &esp32p4_rev1_phy },\n'
+        '\t{ .compatible = "espressif,esp32p4-rev3-usb-phy", .data = &esp32p4_rev3_phy },\n',
+        "rev3 PHY of_match")
+    phy.write_text(text, encoding="utf-8")
+
+
+def patch_esp32p4_ahb_gdma_window(linux_dir: Path) -> None:
+    """AHB-GDMA access window = ESP-IDF ahb_dma_ll_set_default_memory_range().
+
+    The base driver limits AHB-DMA to [0x48000000, 0x4ff3ffff], i.e. PSRAM
+    plus the rev1.x low SRAM window. On rev3.x all usable HP SRAM (and the
+    coherent DMA pool holding the GDMA descriptors) lies above 0x4ff40000,
+    so descriptor fetches were rejected and I2S playback never started.
+    """
+    gdma = linux_dir / "drivers" / "dma" / "espressif-gdma-ahb.c"
+    if not gdma.is_file():
+        return
+    text = gdma.read_text(encoding="utf-8")
+    text = _sub_once(
+        text, "ahb_dma_ll_set_default_memory_range()",
+        "\t.mem_first = 0x48000000,\n\t.mem_last = 0x4ff3ffff,\n",
+        "\t/* ESP-IDF ahb_dma_ll_set_default_memory_range(): L2MEM, L2ROM,\n"
+        "\t * MSPI flash and PSRAM. */\n"
+        "\t.mem_first = 0x40000000,\n\t.mem_last = 0x4ffc0000,\n",
+        "AHB GDMA window")
+    gdma.write_text(text, encoding="utf-8")
+
+
+def patch_esp32p4_irq_level_drop(linux_dir: Path) -> None:
+    """Drop the CLIC interrupt level at IRQ entry (SMP deaf-hart fix).
+
+    Taking an interrupt raises mintstatus.mil to the interrupt's level and
+    only an IRQ-class mret lowers it.  The base exit path unwinds it on
+    returns to user, but an IRQ that ends in schedule() to the idle task or
+    a kernel thread never executes that mret, so the hart stays at mil=0xff
+    and ignores every later interrupt, including IPIs.  CPU0 then spins in
+    smp_call_function_many_cond() (flush_icache_all on exec) and the whole
+    board freezes.  Linux never nests levels, so drop mil to 0 right after
+    the frame is saved, with an mret to the next instruction (INT=1, MPP=M,
+    MPIE=0, MPIL=0; MIE stays 0).  Same approach as m5stamp-p4-c6-linux
+    patch 0079 (issue #5); the exit path rebuilds mcause from pt_regs.
+    """
+    entry = linux_dir / "arch" / "riscv" / "kernel" / "entry.S"
+    if not entry.is_file():
+        return
+    text = entry.read_text(encoding="utf-8")
+    old = "\tcall do_irq\n\tj ret_from_exception\n"
+    new = (
+        "#ifdef CONFIG_SOC_ESP32P4\n"
+        "\t/* CoreP4X: drop the CLIC level now (see wire-kernel-drivers.py\n"
+        "\t * patch_esp32p4_irq_level_drop).  t0 is saved in pt_regs. */\n"
+        "\tla   t0, .Lp4_irq_level0\n"
+        "\tcsrw CSR_EPC, t0\n"
+        "\tli   t0, 0xb0000000 /* INT=1, MPP=M, MPIE=0, MPIL=0 */\n"
+        "\tcsrw CSR_CAUSE, t0\n"
+        "\tmret\n"
+        ".Lp4_irq_level0:\n"
+        "#endif\n"
+        + old)
+    text = _sub_once(text, ".Lp4_irq_level0:", old, new, "IRQ level drop")
+    entry.write_text(text, encoding="utf-8")
+
+
+def patch_esp32p4_usj_hostless(linux_dir: Path) -> None:
+    """Never let USB-Serial-JTAG output block when no host drains it.
+
+    Booting from Faces 3 battery power with no USB cable, the IN endpoint
+    fills after 64 bytes and never empties.  The base console waited up to
+    one second (on jiffies, with the port lock held and IRQs off) per
+    character, the p4usj boot console spun 4M loops per character, and tty
+    writers to /dev/console (rcS, getty) blocked forever on the full xmit
+    buffer, so neither fbcon output nor the tty1 getty ever appeared.
+
+    Latch "host absent" after 50 ms without the endpoint draining, then
+    discard console output and the tty xmit buffer until the endpoint is
+    free again (host attached and reading), at which point output resumes.
+    """
+    usj = linux_dir / "arch" / "riscv" / "include" / "asm" / "esp32p4_usj_early.h"
+    if usj.is_file():
+        text = usj.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "p4_usj_early_dead",
+            "static inline void p4_usj_early_putc(char c)\n{\n"
+            "\tvolatile unsigned int *usj = (volatile unsigned int *)0x500d2000UL;\n"
+            "\tunsigned int guard = 1u << 22;\n\n"
+            "\t/* EP1_CONF bit1: IN endpoint free. Never block without a host. */\n"
+            "\twhile (!(usj[1] & 2))\n"
+            "\t\tif (!--guard)\n"
+            "\t\t\treturn;\n",
+            "/* Set once the host stopped draining; cleared when it drains again. */\n"
+            "static int p4_usj_early_dead;\n\n"
+            "static inline void p4_usj_early_putc(char c)\n{\n"
+            "\tvolatile unsigned int *usj = (volatile unsigned int *)0x500d2000UL;\n"
+            "\tunsigned int guard = 1u << 20;\n\n"
+            "\t/* EP1_CONF bit1: IN endpoint free. Never block without a host:\n"
+            "\t * after one timeout drop output until the endpoint drains. */\n"
+            "\tif (p4_usj_early_dead && !(usj[1] & 2))\n"
+            "\t\treturn;\n"
+            "\twhile (!(usj[1] & 2))\n"
+            "\t\tif (!--guard) {\n"
+            "\t\t\tp4_usj_early_dead = 1;\n"
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\tp4_usj_early_dead = 0;\n",
+            "p4usj host-absent latch")
+        usj.write_text(text, encoding="utf-8")
+
+    acm = linux_dir / "drivers" / "tty" / "serial" / "esp32_acm.c"
+    if not acm.is_file():
+        return
+    text = acm.read_text(encoding="utf-8")
+    text = _sub_once(
+        text, "esp32s3_acm_stalled",
+        "static struct uart_port *esp32s3_acm_ports[UART_NR];\n",
+        "static struct uart_port *esp32s3_acm_ports[UART_NR];\n\n"
+        "/*\n * CoreP4X: no host draining the IN endpoint (battery boot without a USB\n"
+        " * cable, or ttyACM not opened).  Set after 50 ms without progress; output\n"
+        " * is then discarded until the endpoint is free again.  One USJ per SoC.\n */\n"
+        "static bool esp32s3_acm_stalled;\n"
+        "static struct timer_list esp32s3_acm_tx_wd;\n"
+        "static struct uart_port *esp32s3_acm_tx_wd_port;\n"
+        "#define ESP32S3_ACM_STALL_US\t50000\n"
+        "#define ESP32S3_ACM_WD_MS\t100\n",
+        "stall state")
+    # tx_empty: report empty while stalled so close/tcdrain never waits.
+    text = _sub_once(
+        text, "esp32s3_acm_stalled ||",
+        "\treturn esp32s3_acm_tx_fifo_cnt(port) == 0 ? TIOCSER_TEMT : 0;\n",
+        "\treturn esp32s3_acm_stalled || esp32s3_acm_tx_fifo_cnt(port) == 0 ?\n"
+        "\t       TIOCSER_TEMT : 0;\n",
+        "tx_empty")
+    text = _sub_once(
+        text, "ESP32S3_ACM_STALL_US; i++",
+        "\tunsigned long timeout = jiffies + HZ;\n\n"
+        "\twhile (!esp32s3_acm_tx_fifo_free(port)) {\n"
+        "\t\tif (time_after(jiffies, timeout)) {\n"
+        "\t\t\tdev_warn(port->dev, \"timeout waiting for TX FIFO\\n\");\n"
+        "\t\t\treturn;\n"
+        "\t\t}\n"
+        "\t\tcpu_relax();\n"
+        "\t}\n",
+        "\tunsigned int i;\n\n"
+        "\t/* Bounded without jiffies: console writes run with IRQs off. */\n"
+        "\tif (!esp32s3_acm_tx_fifo_free(port)) {\n"
+        "\t\tif (esp32s3_acm_stalled)\n"
+        "\t\t\treturn;\n"
+        "\t\tfor (i = 0; i < ESP32S3_ACM_STALL_US; i++) {\n"
+        "\t\t\tif (esp32s3_acm_tx_fifo_free(port))\n"
+        "\t\t\t\tbreak;\n"
+        "\t\t\tudelay(1);\n"
+        "\t\t}\n"
+        "\t\tif (i == ESP32S3_ACM_STALL_US) {\n"
+        "\t\t\tesp32s3_acm_stalled = true;\n"
+        "\t\t\treturn;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\tesp32s3_acm_stalled = false;\n",
+        "put_char_sync")
+    text = _sub_once(
+        text, "esp32s3_acm_drop_pending(port);\n\t\t\treturn;",
+        "\tif (!esp32s3_acm_tx_fifo_free(port)) {\n"
+        "\t\tesp32s3_acm_enable_tx_irq(port);\n"
+        "\t\treturn;\n"
+        "\t}\n",
+        "\tif (!esp32s3_acm_tx_fifo_free(port)) {\n"
+        "\t\tif (esp32s3_acm_stalled) {\n"
+        "\t\t\tesp32s3_acm_drop_pending(port);\n"
+        "\t\t\treturn;\n"
+        "\t\t}\n"
+        "\t\tesp32s3_acm_enable_tx_irq(port);\n"
+        "\t\tif (port == esp32s3_acm_tx_wd_port)\n"
+        "\t\t\tmod_timer(&esp32s3_acm_tx_wd,\n"
+        "\t\t\t\t  jiffies + msecs_to_jiffies(ESP32S3_ACM_WD_MS));\n"
+        "\t\treturn;\n"
+        "\t}\n"
+        "\tesp32s3_acm_stalled = false;\n",
+        "transmit_buffer stall")
+    helpers = (
+        "/* Discard what no host will read; wake writers blocked on a full buffer. */\n"
+        "static void esp32s3_acm_drop_pending(struct uart_port *port)\n{\n"
+        "\tunsigned int n = kfifo_len(&port->state->port.xmit_fifo);\n\n"
+        "\tif (n)\n\t\tuart_xmit_advance(port, n);\n"
+        "\tuart_write_wakeup(port);\n}\n\n")
+    text = _sub_once(
+        text, "static void esp32s3_acm_drop_pending",
+        "static void esp32s3_acm_transmit_buffer(struct uart_port *port)\n{\n",
+        helpers +
+        "static void esp32s3_acm_transmit_buffer(struct uart_port *port)\n{\n",
+        "drop helper")
+    text = _sub_once(
+        text, "static void esp32s3_acm_tx_wd_fn",
+        "static irqreturn_t esp32s3_acm_int(int irq, void *dev_id)\n",
+        "/* IN_EMPTY never fires without a host: re-check from a timer. */\n"
+        "static void esp32s3_acm_tx_wd_fn(struct timer_list *t)\n{\n"
+        "\tstruct uart_port *port = esp32s3_acm_tx_wd_port;\n"
+        "\tunsigned long flags;\n\n"
+        "\tif (!port || !port->state)\n\t\treturn;\n"
+        "\tuart_port_lock_irqsave(port, &flags);\n"
+        "\tif (!esp32s3_acm_tx_fifo_free(port))\n"
+        "\t\tesp32s3_acm_stalled = true;\n"
+        "\tesp32s3_acm_transmit_buffer(port);\n"
+        "\tuart_port_unlock_irqrestore(port, flags);\n}\n\n"
+        "static irqreturn_t esp32s3_acm_int(int irq, void *dev_id)\n",
+        "tx watchdog")
+    text = _sub_once(
+        text, "timer_setup(&esp32s3_acm_tx_wd",
+        "\tesp32s3_acm_ports[port->line] = port;\n",
+        "\tesp32s3_acm_ports[port->line] = port;\n"
+        "\tif (!esp32s3_acm_tx_wd_port) {\n"
+        "\t\ttimer_setup(&esp32s3_acm_tx_wd, esp32s3_acm_tx_wd_fn, 0);\n"
+        "\t\tesp32s3_acm_tx_wd_port = port;\n"
+        "\t}\n",
+        "probe timer")
+    acm.write_text(text, encoding="utf-8")
+
+
+def patch_esp32p4_boot_crumb(linux_dir: Path) -> None:
+    """Continue the SPL/U-Boot boot breadcrumb in LP SRAM (0x5010fff0).
+
+    Word 0xB007_CCSS (CC boot counter, SS last stage).  Kernel stages:
+    0x60 setup_arch, 0x70 ST7102 panel on, 0x80 Faces Keyboard3 attached.
+    SPL prints the previous boot's word, so a console-less (battery) boot
+    that stops somewhere can be located after a USB reset.
+    """
+    dbg = linux_dir / "arch" / "riscv" / "kernel" / "esp32p4_debug.c"
+    if dbg.is_file():
+        text = dbg.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "void p4_boot_crumb(",
+            "void __init p4_usj_bootcon_register(void)\n{\n",
+            "/* Boot breadcrumb in LP SRAM; see wire-kernel-drivers.py. */\n"
+            "void p4_boot_crumb(unsigned int stage)\n{\n"
+            "\tvolatile u32 *w = (volatile u32 *)0x5010fff0UL;\n"
+            "\tu32 v = *w;\n\n"
+            "\tif ((v & 0xffff0000U) != 0xb0070000U)\n"
+            "\t\tv = 0xb0070000U;\n"
+            "\t*w = (v & ~0xffU) | (stage & 0xffU);\n"
+            "}\nEXPORT_SYMBOL_GPL(p4_boot_crumb);\n\n"
+            "void __init p4_usj_bootcon_register(void)\n{\n"
+            "\tp4_boot_crumb(0x60);\n",
+            "boot crumb helper")
+        dbg.write_text(text, encoding="utf-8")
+    dsi = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4-dsi.c"
+    if dsi.is_file():
+        text = dsi.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "p4_boot_crumb(0x70)",
+            "\tdev_info(dsi->dev, \"ST7102 panel on\\n\");\n",
+            "\tdev_info(dsi->dev, \"ST7102 panel on\\n\");\n"
+            "\t{\n\t\textern void p4_boot_crumb(unsigned int stage);\n\n"
+            "\t\tp4_boot_crumb(0x70);\n\t}\n",
+            "panel-on crumb")
+        dsi.write_text(text, encoding="utf-8")
+
+BOOT_CHIME_HELPER = """
+/*
+ * U-Boot plays the CoreP4X power-on chime with AHB GDMA channel 1 -> I2S0
+ * and keeps streaming while Linux boots.  It leaves BOOT_CHIME_MAGIC in
+ * LP SRAM; drivers that reset I2S0, the AHB GDMA, ES8311 or the speaker
+ * amplifier call this first so the chime is not cut short.
+ */
+#define P4_BOOT_CHIME_FLAG	0x5010ffd8UL
+#define P4_BOOT_CHIME_MAGIC	0xc4e1b007U
+#define P4_AHB_GDMA_CH1_TX_RAW	0x50085040UL	/* OUT_TOTAL_EOF = bit 3 */
+
+void p4_boot_chime_wait(void)
+{
+	static DEFINE_MUTEX(lock);
+	static bool done;
+	void __iomem *flag, *raw;
+	unsigned int ms = 0;
+
+	mutex_lock(&lock);
+	if (done)
+		goto out;
+	done = true;
+	flag = ioremap(P4_BOOT_CHIME_FLAG, 4);
+	if (!flag)
+		goto out;
+	if (readl(flag) == P4_BOOT_CHIME_MAGIC) {
+		raw = ioremap(P4_AHB_GDMA_CH1_TX_RAW, 4);
+		while (raw && ms < 1500 && !(readl(raw) & BIT(3))) {
+			msleep(10);
+			ms += 10;
+		}
+		if (raw)
+			iounmap(raw);
+		msleep(20);	/* let the FIFO drain into the silence tail */
+		writel(0, flag);
+		pr_info("p4: waited %u ms for the boot chime\\n", ms);
+	}
+	iounmap(flag);
+out:
+	mutex_unlock(&lock);
+}
+EXPORT_SYMBOL_GPL(p4_boot_chime_wait);
+"""
+
+BOOT_CHIME_CALL = (
+    "\t{\n\t\textern void p4_boot_chime_wait(void);\n\n"
+    "\t\tp4_boot_chime_wait();\n\t}\n"
+)
+
+
+def patch_esp32p4_boot_chime(linux_dir: Path) -> None:
+    """Hold off audio resets until the U-Boot power-on chime has finished.
+
+    See board/espressif/esp32p4/boot-chime.c in the bundled U-Boot patch.
+    """
+    def edit(rel: str, marker: str, old: str, new: str, what: str) -> None:
+        p = linux_dir / rel
+        if not p.is_file():
+            raise RuntimeError(f"boot chime: {rel} not found")
+        text = p.read_text(encoding="utf-8")
+        if marker in text:
+            return
+        if old not in text:
+            raise RuntimeError(f"boot chime: anchor not found in {rel}: {what}")
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    dbg = "arch/riscv/kernel/esp32p4_debug.c"
+    edit(dbg, "#include <linux/delay.h>\n#include <linux/mutex.h>",
+         "#include <linux/io.h>\n",
+         "#include <linux/io.h>\n#include <linux/delay.h>\n#include <linux/mutex.h>\n",
+         "includes")
+    edit(dbg, "void p4_boot_chime_wait(void)",
+         "EXPORT_SYMBOL_GPL(p4_boot_crumb);\n",
+         "EXPORT_SYMBOL_GPL(p4_boot_crumb);\n" + BOOT_CHIME_HELPER,
+         "helper")
+    reset = "\tret = reset_control_reset(rst);\n"
+    edit("drivers/dma/espressif-gdma-ahb.c", "p4_boot_chime_wait", reset,
+         BOOT_CHIME_CALL + reset, "GDMA reset")
+    edit("sound/soc/espressif/esp32s31-i2s.c", "p4_boot_chime_wait", reset,
+         BOOT_CHIME_CALL + reset, "I2S reset")
+    amp = "\tpriv->gpiod_enable = devm_gpiod_get_optional(dev, \"enable\",\n"
+    edit("sound/soc/codecs/simple-amplifier.c", "p4_boot_chime_wait", amp,
+         BOOT_CHIME_CALL + amp, "amplifier enable gpio")
+    es = "\tes8311_reset(component, true);\n\tes8311_reset(component, false);\n"
+    edit("sound/soc/codecs/es8311.c", "p4_boot_chime_wait", es,
+         BOOT_CHIME_CALL + es, "ES8311 reset")
+
+
+def patch_corep4x_dsi_vpad(linux_dir: Path) -> None:
+    """Scan COREP4X_LCD_V_PAD black lines after the 480 visible ones.
+
+    The ST7102 has one more gate row than 480 (see esp32p4-dsi-st7102.h).
+    The pad lines come from the spare tail of the framebuffer region, are
+    cleared at stream-on and are not part of fb0.
+    """
+    p = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4-dsi.c"
+    if not p.is_file():
+        return
+    text = p.read_text(encoding="utf-8")
+    helper_anchor = "static inline u32 dsi_round_div(u64 num, u64 den)\n"
+    text = _sub_once(
+        text, "static inline u32 dsi_scan_lines(", helper_anchor,
+        "/* Lines sent per frame: the visible ones plus the CoreP4X pad. */\n"
+        "static inline u32 dsi_scan_lines(const struct esp32p4_dsi *dsi)\n"
+        "{\n"
+        "\treturn dsi->height + (dsi_is_corep4x(dsi) ? COREP4X_LCD_V_PAD : 0);\n"
+        "}\n\n" + helper_anchor, "dsi_scan_lines helper")
+    for old, new, what in (
+        ("u32 pixel_bits = dsi->width * dsi->height * 16;",
+         "u32 pixel_bits = dsi->width * dsi_scan_lines(dsi) * 16;", "dpi pixel_bits"),
+        ("COREP4X_DPI_VSYNC_BACK, dsi->height,",
+         "COREP4X_DPI_VSYNC_BACK, dsi_scan_lines(dsi),", "corep4x vertical timing"),
+        ("u64 frame_bytes = (u64)dsi->width * dsi->height * 2;",
+         "u64 frame_bytes = (u64)dsi->width * dsi_scan_lines(dsi) * 2;", "vdma frame bytes"),
+        ("size_t bytes = (size_t)dsi->width * dsi->height * 2;\n\n"
+         "\t\tmemset((void *)(uintptr_t)dsi->fb_phys, 0, bytes);",
+         "size_t bytes = (size_t)dsi->width * dsi_scan_lines(dsi) * 2;\n\n"
+         "\t\tmemset((void *)(uintptr_t)dsi->fb_phys, 0, bytes);", "stream-on blank"),
+    ):
+        text = _sub_once(text, new, old, new, what)
+    p.write_text(text, encoding="utf-8")
+
+
+def patch_dwc2_esp32p4_buffer_dma(linux_dir: Path) -> None:
+    """Allow buffer DMA on the ESP32-P4 OTG-HS core (DT "espressif,buffer-dma").
+
+    The DWC2 host driver cannot issue split transactions in descriptor DMA
+    mode, so full/low-speed devices behind a high-speed hub (the CoreP4X
+    USB-A port) fail with "SPLIT Transfers are not supported in Descriptor
+    DMA mode" and error -12.  Buffer DMA handles splits.
+    """
+    p = linux_dir / "drivers" / "usb" / "dwc2" / "params.c"
+    if not p.is_file():
+        raise RuntimeError("dwc2: params.c not found")
+    text = p.read_text(encoding="utf-8")
+    marker = "espressif,buffer-dma"
+    if marker in text:
+        return
+    old = ("\t/* TRM ch.54 USB 2.0 High-Speed OTG: scatter/gather DMA. */\n"
+           "\tp->dma_desc_enable = true;\n"
+           "\tp->host_ddma_no_sof = true;\n")
+    new = ("\t/* TRM ch.54 USB 2.0 High-Speed OTG: scatter/gather DMA.  Descriptor\n"
+           "\t * DMA cannot do split transactions, so boards with FS/LS devices\n"
+           "\t * behind a high-speed hub select buffer DMA instead. */\n"
+           "\tif (!device_property_read_bool(hsotg->dev, \"espressif,buffer-dma\")) {\n"
+           "\t\tp->dma_desc_enable = true;\n"
+           "\t\tp->host_ddma_no_sof = true;\n"
+           "\t}\n")
+    if old not in text:
+        raise RuntimeError("dwc2: esp32p4 descriptor-DMA anchor not found in params.c")
+    p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def patch_esp32p4_dsi(linux_dir: Path) -> None:
+    p = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4-dsi.c"
+    if not p.is_file():
+        return
+    text = p.read_text(encoding="utf-8")
+
+    # 1. Panel profile header and regulator consumer API.
+    inc_anchor = '#include "esp32p4-dsi-panel.h"\n'
+    text = _sub_once(text, "esp32p4-dsi-st7102.h", inc_anchor,
+                     inc_anchor + '#include "esp32p4-dsi-st7102.h"\n', "panel include")
+    text = _sub_once(text, "<linux/regulator/consumer.h>",
+                     "#include <linux/platform_device.h>\n",
+                     "#include <linux/platform_device.h>\n#include <linux/regulator/consumer.h>\n",
+                     "regulator include")
+
+    # 2. Per-panel link rate / DPI clock. Every user of these macros has a
+    #    local `dsi` in scope, so they are evaluated per device.
+    if "dsi_is_corep4x(dsi) ? COREP4X_DSI_LANE_MBPS" not in text:
+        for name, corep4x, default_re in (
+            ("DSI_LANE_BIT_RATE_MBPS", "COREP4X_DSI_LANE_MBPS", r"\d+"),
+            ("DSI_DPI_CLK_MHZ", "COREP4X_DPI_CLK_MHZ", r"\d+"),
+            ("DSI_DPI_CLK_DIV", "COREP4X_DPI_CLK_DIV", r"\d+"),
+        ):
+            pat = re.compile(rf"^#define {name}[ \t]+({default_re})\b.*$", re.M)
+            m = pat.search(text)
+            if not m:
+                raise RuntimeError(f"esp32p4-dsi.c define not found: {name}")
+            text = (text[:m.start()]
+                    + f"#define {name}\t\t(dsi_is_corep4x(dsi) ? {corep4x} : {m.group(1)})"
+                    + text[m.end():])
+
+    helper_anchor = "static inline u32 dsi_round_div(u64 num, u64 den)\n"
+    text = _sub_once(
+        text, "static inline bool dsi_is_corep4x(", helper_anchor,
+        "/* M5Stack CoreP4X: 480x480 ST7102 panel on two lanes. */\n"
+        "static inline bool dsi_is_corep4x(const struct esp32p4_dsi *dsi)\n"
+        "{\n"
+        "\treturn dsi->width == COREP4X_LCD_H_RES &&\n"
+        "\t       dsi->height == COREP4X_LCD_V_RES;\n"
+        "}\n\n" + helper_anchor,
+        "dsi_round_div helper")
+
+    # 3. Command-mode part of the ST7102 bring-up: only SWRESET. The vendor
+    #    table runs once video is streaming (M5GFX initInCommandMode()=false).
+    dcs_anchor = "static int dsi_panel_dcs_init(struct esp32p4_dsi *dsi)\n{\n"
+    text = _sub_once(
+        text, "CoreP4X ST7102: software reset", dcs_anchor,
+        dcs_anchor
+        + "\tif (dsi_is_corep4x(dsi)) {\n"
+        + "\t\tint rc;\n\n"
+        + "\t\t/* CoreP4X ST7102: software reset, then wait before DPI. */\n"
+        + "\t\tdev_info(dsi->dev, \"initializing CoreP4X ST7102 480x480 MIPI-DSI panel\\n\");\n"
+        + "\t\trc = dsi_dcs_write(dsi, 0x01, NULL, 0);\n"
+        + "\t\tif (rc)\n"
+        + "\t\t\treturn rc;\n"
+        + "\t\tmsleep(COREP4X_ST7102_RESET_MS);\n"
+        + "\t\treturn 0;\n"
+        + "\t}\n",
+        "dsi_panel_dcs_init")
+
+    # 4. Porch timings.
+    timing_old = (
+        "\tdsi_set_horizontal_timing(dsi, DSI_HSA, DSI_HBP, dsi->width, DSI_HFP);\n"
+        "\tdsi_set_vertical_timing(dsi, DSI_VSA, DSI_VBP, dsi->height, DSI_VFP);"
+    )
+    timing_new = (
+        "\tif (dsi_is_corep4x(dsi)) {\n"
+        "\t\tdsi_set_horizontal_timing(dsi, COREP4X_DPI_HSYNC_PULSE,\n"
+        "\t\t\t\t\t  COREP4X_DPI_HSYNC_BACK, dsi->width,\n"
+        "\t\t\t\t\t  COREP4X_DPI_HSYNC_FRONT);\n"
+        "\t\tdsi_set_vertical_timing(dsi, COREP4X_DPI_VSYNC_PULSE,\n"
+        "\t\t\t\t\tCOREP4X_DPI_VSYNC_BACK, dsi->height,\n"
+        "\t\t\t\t\tCOREP4X_DPI_VSYNC_FRONT);\n"
+        "\t} else {\n"
+        "\t\tdsi_set_horizontal_timing(dsi, DSI_HSA, DSI_HBP, dsi->width, DSI_HFP);\n"
+        "\t\tdsi_set_vertical_timing(dsi, DSI_VSA, DSI_VBP, dsi->height, DSI_VFP);\n"
+        "\t}"
+    )
+    text = _sub_once(text, "COREP4X_DPI_HSYNC_PULSE", timing_old, timing_new, "timing")
+
+    # 5. Video-mode part of the ST7102 bring-up, before DISPON.
+    late_anchor = "int esp32p4_dsi_late_init(struct esp32p4_dsi *dsi)\n{\n"
+    st7102_video_init = (
+        "/* ST7102 vendor table, SLPOUT and MADCTL, sent as LP packets in video mode. */\n"
+        "static int dsi_st7102_video_init(struct esp32p4_dsi *dsi)\n"
+        "{\n"
+        "\tconst u8 *p = corep4x_st7102_init_seq;\n"
+        "\tconst u8 madctl = COREP4X_ST7102_MADCTL;\n"
+        "\tint ret;\n\n"
+        "\twhile (p[0]) {\n"
+        "\t\tret = dsi_dcs_write(dsi, p[1], p[0] > 1 ? &p[2] : NULL, p[0] - 1);\n"
+        "\t\tif (ret) {\n"
+        "\t\t\tdev_err(dsi->dev, \"ST7102 cmd %#04x failed: %d\\n\", p[1], ret);\n"
+        "\t\t\treturn ret;\n"
+        "\t\t}\n"
+        "\t\tp += p[0] + 1;\n"
+        "\t}\n"
+        "\tret = dsi_dcs_write(dsi, 0x11, NULL, 0);\t/* SLPOUT */\n"
+        "\tif (ret)\n"
+        "\t\treturn ret;\n"
+        "\tmsleep(COREP4X_ST7102_SLPOUT_MS);\n"
+        "\tret = dsi_dcs_write(dsi, 0x36, &madctl, 1);\t/* MADCTL */\n"
+        "\tif (ret)\n"
+        "\t\treturn ret;\n"
+        "\tret = dsi_dcs_write(dsi, 0x29, NULL, 0);\t/* DISPON */\n"
+        "\tif (ret)\n"
+        "\t\treturn ret;\n"
+        "\tmsleep(COREP4X_ST7102_DISPON_MS);\n"
+        "\tdev_info(dsi->dev, \"ST7102 panel on\\n\");\n"
+        "\treturn 0;\n"
+        "}\n\n"
+    )
+    text = _sub_once(text, "static int dsi_st7102_video_init(", late_anchor,
+                     st7102_video_init + late_anchor, "late_init helper")
+    dispon_old = (
+        "\t/* Match the IDF panel enable order: video first, then DCS DISPON. */\n"
+        "\tret = dsi_dcs_write(dsi, 0x29, NULL, 0);\n"
+    )
+    dispon_new = (
+        "\t/* Match the IDF panel enable order: video first, then DCS DISPON. */\n"
+        "\tif (dsi_is_corep4x(dsi))\n"
+        "\t\tret = dsi_st7102_video_init(dsi);\n"
+        "\telse\n"
+        "\t\tret = dsi_dcs_write(dsi, 0x29, NULL, 0);\n"
+    )
+    text = _sub_once(text, "ret = dsi_st7102_video_init(dsi);", dispon_old, dispon_new,
+                     "late_init DISPON")
+
+    # 7. rev3.x D-PHY PLL reference: XTAL 40 MHz selected through the new
+    #    PERI_CLK_CTRL03 REFCLK_SRC_SEL[18:16]/REFCLK_DIV_NUM[26:19] fields
+    #    (ESP-IDF esp_lcd_new_dsi_bus(): MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT =
+    #    XTAL on v3). rev1.x keeps PLL_F20M via PERI_CLK_CTRL02.
+    text = _sub_once(
+        text, "#define DSI_PHY_REF_MHZ\t\t\t(esp32p4_clic_rev1 ? 20 : 40)",
+        "#define DSI_PHY_REF_MHZ\t\t\t20\n",
+        "/* PHY PLL reference: PLL_F20M on rev1.x, XTAL (40 MHz) on rev3.x. */\n"
+        "#define DSI_PHY_REF_MHZ\t\t\t(esp32p4_clic_rev1 ? 20 : 40)\n",
+        "PHY reference frequency")
+    text = _sub_once(
+        text, "REFCLK_SRC_SEL[18:16] = 0 (XTAL)",
+        "\tdsi_update_bits(dsi->clkrst + HP_SYS_PERI_CLK_CTRL02, GENMASK(31, 30), 0);\n",
+        "\tdsi_update_bits(dsi->clkrst + HP_SYS_PERI_CLK_CTRL02, GENMASK(31, 30), 0);\n"
+        "\t/*\n"
+        "\t * rev3.x: REFCLK_SRC_SEL[18:16] = 0 (XTAL), REFCLK_DIV_NUM[26:19] = 0\n"
+        "\t * (divide by 1) in PERI_CLK_CTRL03; DSI_PHY_REF_MHZ follows.\n"
+        "\t */\n"
+        "\tif (!esp32p4_clic_rev1)\n"
+        "\t\tdsi_update_bits(dsi->clkrst + HP_SYS_PERI_CLK_CTRL03,\n"
+        "\t\t\t\tGENMASK(26, 16), 0);\n",
+        "PHY reference select")
+
+    # 8. rev3.x bridges raise DW-GDMA requests only once DPI output runs (the
+    #    ESP-IDF DPI driver enables DMA and DPI back to back). The rev1
+    #    "prefill the FIFO while DPI is idle" step never completes there.
+    prefill_old = (
+        "\t\t\t\t\tDSI_BRIDGE_PREFILL_WORDS,\n"
+        "\t\t\t\t\t1, DSI_BRIDGE_PREFILL_US);\n"
+        "\tif (ret) {\n"
+    )
+    text = _sub_once(
+        text, "rev3: DPI started without FIFO prefill", prefill_old,
+        "\t\t\t\t\tDSI_BRIDGE_PREFILL_WORDS,\n"
+        "\t\t\t\t\t1, DSI_BRIDGE_PREFILL_US);\n"
+        "\tif (ret && !esp32p4_clic_rev1) {\n"
+        "\t\tdev_info(dsi->dev, \"rev3: DPI started without FIFO prefill (depth %u)\\n\",\n"
+        "\t\t\t depth & GENMASK(13, 0));\n"
+        "\t\tret = 0;\n"
+        "\t}\n"
+        "\tif (ret) {\n",
+        "FIFO prefill")
+
+    # 6. LCD supply (DT power-supply) must be on before the reset pulse.
+    rst_anchor = '\tdsi->panel_reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);\n'
+    text = _sub_once(
+        text, 'devm_regulator_get_enable_optional(dev, "power")', rst_anchor,
+        '\tret = devm_regulator_get_enable_optional(dev, "power");\n'
+        "\tif (ret && ret != -ENODEV)\n"
+        "\t\treturn ERR_PTR(ret);\n\n" + rst_anchor,
+        "panel power regulator")
+
+    p.write_text(text, encoding="utf-8")
+
+
+def main() -> int:
+    if len(sys.argv) not in (2, 3):
+        sys.exit("Usage: wire-kernel-drivers.py <linux_src_dir> [dts_path]")
+    linux_dir = Path(sys.argv[1])
+    dts_src = Path(sys.argv[2]) if len(sys.argv) == 3 else None
+
+    patch_pinctrl(linux_dir)
+    patch_esp32p4fb(linux_dir)
+    patch_esp32p4_dsi(linux_dir)
+    patch_corep4x_dsi_vpad(linux_dir)
+    patch_esp32p4_rev3(linux_dir)
+    patch_esp32p4_smp_rev3(linux_dir)
+    patch_esp32p4_pmp32(linux_dir)
+    patch_esp32p4_usbphy_rev3(linux_dir)
+    patch_esp32p4_ahb_gdma_window(linux_dir)
+    patch_esp32p4_irq_level_drop(linux_dir)
+    patch_esp32p4_usj_hostless(linux_dir)
+    patch_esp32p4_boot_crumb(linux_dir)
+    patch_esp32p4_boot_chime(linux_dir)
+    patch_dwc2_esp32p4_buffer_dma(linux_dir)
+
+    for kcfg_rel, cfg_sym, bare_sym, anchor, kcfg_block, mk_rel, mk_line in WIRINGS:
+        kcfg = linux_dir / kcfg_rel
+        if kcfg.is_file():
+            content = kcfg.read_text(encoding="utf-8")
+            if f"config {bare_sym}" not in content:
+                kcfg.write_text(insert_before_last(content, anchor, kcfg_block), encoding="utf-8")
+
+        mk = linux_dir / mk_rel
+        if mk.is_file():
+            content = mk.read_text(encoding="utf-8")
+            if cfg_sym not in content:
+                if not content.endswith("\n"):
+                    content += "\n"
+                mk.write_text(content + mk_line, encoding="utf-8")
+
+    if dts_src and dts_src.is_file():
+        dts_dir = linux_dir / "arch" / "riscv" / "boot" / "dts" / "espressif"
+        dts_dst = dts_dir / dts_src.name
+        dts_dst.write_bytes(dts_src.read_bytes().replace(b"\r\n", b"\n"))
+        dts_mk = dts_dir / "Makefile"
+        dtb_name = dts_src.with_suffix(".dtb").name
+        if dts_mk.is_file():
+            content = dts_mk.read_text(encoding="utf-8")
+            if dtb_name not in content:
+                if not content.endswith("\n"):
+                    content += "\n"
+                dts_mk.write_text(
+                    content + f"dtb-$(CONFIG_ARCH_ESPRESSIF) += {dtb_name}\n",
+                    encoding="utf-8",
+                )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

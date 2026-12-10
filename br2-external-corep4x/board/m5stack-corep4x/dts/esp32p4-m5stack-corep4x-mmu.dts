@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * M5Stack CoreP4X (SKU: C157) + Faces Bottom3 (A168) / Faces Keyboard3 (A003-V3)
+ * Native Linux 6.18 MMU Device Tree
+ *
+ * Verified hardware facts:
+ * - SoC: ESP32-P4NRW32X (16MB Flash, 32MB PSRAM @ 0x48000000)
+ * - USB_PHY_SEL eFuse = 1: USB-C Debug/Device on GPIO26/27, USB-C Host on GPIO24/25
+ * - Internal I2C0: SCL=GPIO9 (LPG9), SDA=GPIO11 (LPG11) -> M5-Bus Pin 18/17
+ *     0x08: Faces Keyboard3 (A003-V3, Direct mode)
+ *     0x18: ES8311 Audio Codec
+ *     0x32: RX8130CE RTC
+ *     0x40: ES7210 Audio ADC
+ *     0x58: CST3530 Touch (INT=GPIO1, RST=M5IOE1 PYG8)
+ *     0x6A: LSM6DS3TR-C 6-axis IMU
+ *     0x6E: M5PM1 PMIC (IRQ=GPIO0, 100kHz standard mode)
+ *     0x4F: M5IOE1 PY32 I/O Expander (CoreP4X strap; M5IOE1_DEFAULT_ADDR_2,
+ *           confirmed by i2cdetect on hardware and M5GFX ioe1_i2c_addr)
+ * - External I2C1 (PORT.A): SCL=GPIO16, SDA=GPIO18 -> M5-Bus Pin 20/19
+ * - Display: 2.64" 480x480 ST7102 MIPI-DSI 2-lane
+ * - microSD (SPI): CS=GPIO50, MOSI=GPIO7, MISO=GPIO8, SCK=GPIO10, CD=M5IOE1 PYG13
+ * - Ethernet: IP101GRI RMII (RST=GPIO52, L3B rail=M5IOE1 PYG12)
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/clock/esp32p4-peripheral-clock.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "esp32p4-generic-mmu.dts"
+
+/ {
+	model = "M5Stack CoreP4X";
+	compatible = "m5stack,corep4x", "espressif,esp32p4";
+
+	aliases {
+		ethernet0 = &emac;
+	};
+
+	chosen {
+		stdout-path = "usbserial0:115200n8";
+		/*
+		 * CoreP4X carries ESP32-P4NRW32X silicon (rev v3.x): standard CLIC
+		 * CSRs and the v3 HP SRAM layout. Overrides 103 from esp32p4-16m.dtsi.
+		 */
+		espressif,chip-revision = <300>;
+		bootargs = "console=tty0 console=ttyGS0,115200n8 loglevel=7 consoleblank=0 fbcon=font:VGA8x16 root=/dev/mtdblock0 rootfstype=squashfs ro init=/sbin/init";
+
+		corep4x_fb: framebuffer@49000000 {
+			/*
+			 * Only the ESP32-P4 DSI framebuffer driver can scan this
+			 * buffer out. Do not add "simple-framebuffer": simplefb
+			 * would bind first and the panel would never be driven.
+			 */
+			compatible = "espressif,esp32p4-idf-framebuffer";
+			reg = <0x49000000 0x00080000>;
+			interrupt-parent = <&{/soc/interrupt-controller@20800000}>;
+			interrupts = <24 4>;
+			width = <480>;
+			height = <480>;
+			stride = <960>;
+			format = "r5g6b5";
+			espressif,panel = "st7102";
+			espressif,dsi-lanes = <2>;
+			espressif,scanout-controller = <&dsi_ctrl>;
+			espressif,flush-cache;
+			espressif,flush-interval-ms = <50>;
+			power-supply = <&vcc_lcd>;
+			backlight = <&backlight>;
+			reset-gpios = <&m5ioe1 10 GPIO_ACTIVE_LOW>; /* PYG11 = offset 10 */
+			dma-noncoherent;
+			status = "okay";
+		};
+	};
+
+	memory@48000000 {
+		device_type = "memory";
+		reg = <0x48000000 0x02000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		corep4x_fb_mem: framebuffer@49000000 {
+			no-map;
+			reg = <0x49000000 0x00080000>; /* 480x480x2 = 460800B, 64KiB aligned */
+		};
+
+		/*
+		 * ESP32-P4 v3.x places the L2 cache at the bottom of HP SRAM
+		 * (0x4ff00000..0x4ff40000 with the 256 KiB L2 set by the SPL),
+		 * so the uncached EMAC descriptor pool lives in the firmware
+		 * window instead, which is free once Linux runs.
+		 */
+		emac_dma: dma-pool@8ff40000 {
+			compatible = "shared-dma-pool";
+			reg = <0x8ff40000 0x10000>;
+			no-map;
+		};
+
+		/*
+		 * Default coherent DMA pool (USB DWC2 and other non-coherent
+		 * masters), uncached HP SRAM alias like the Waveshare P4 board.
+		 * Without it dma_alloc_coherent() fails (dwc2 -ENOMEM).
+		 * Coherent pools allocate whole 64 KiB kernel pages, so size it
+		 * in pages: 5 pages up to 0x4ffa0000, below the rev3.x mask-ROM
+		 * data (0x4ffa96b8..) that ROM cache/SMP calls still use.
+		 */
+		p4_dma: dma-pool@8ff50000 {
+			compatible = "shared-dma-pool";
+			reg = <0x8ff50000 0x50000>;
+			no-map;
+			linux,dma-default;
+		};
+	};
+
+	/* Fixed clock inputs of the HP peripheral clock controller. */
+	rmii_ref: clock-50m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <50000000>;
+	};
+
+	pll_f160m: clock-160m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <160000000>;
+	};
+
+	parlio_rx_pad: clock-parlio-rx {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <1000000>;
+		status = "disabled";
+	};
+
+	/* Fixed regulators controlled by M5IOE1 (offset = PYG_num - 1) */
+	vcc_audio: regulator-audio {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-audio";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&m5ioe1 0 GPIO_ACTIVE_HIGH>; /* PYG1: PYB_AU_PWR_EN */
+		enable-active-high;
+		/*
+		 * ES8311/ES7210 must be powered before the codec probes.  U-Boot
+		 * already turned it on for the boot chime: keep it on at request.
+		 */
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	vbus_usba: regulator-usba {
+		compatible = "regulator-fixed";
+		regulator-name = "vbus-usba";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&m5ioe1 1 GPIO_ACTIVE_HIGH>; /* PYG2: PYB_USBA_OUT_EN */
+		enable-active-high;
+	};
+
+	vbus_usbc: regulator-usbc {
+		compatible = "regulator-fixed";
+		regulator-name = "vbus-usbc-host";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&m5ioe1 3 GPIO_ACTIVE_HIGH>; /* PYG4: PYB_P4USBC_OUT_EN */
+		enable-active-high;
+	};
+
+	vcc_grove: regulator-grove {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-grove";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&m5ioe1 4 GPIO_ACTIVE_HIGH>; /* PYG5: PYB_GROVE_PWR_EN */
+		enable-active-high;
+		regulator-always-on;
+	};
+
+	vcc_lcd: regulator-lcd {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-lcd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&m5ioe1 9 GPIO_ACTIVE_HIGH>; /* PYG10: PYB_LCD_PWR_EN */
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	vcc_l3b: regulator-l3b {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-3v3-l3b";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&m5ioe1 11 GPIO_ACTIVE_HIGH>; /* PYG12: PYB_L3B_EN (ETH/SD/IR) */
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&m5ioe1 0 1000000 0>; /* M5IOE1 PWM0 (IO9 = PYB_LCD_BL_PWM), 1 kHz */
+		brightness-levels = <0 1024>;
+		num-interpolated-steps = <1024>;
+		default-brightness-level = <512>;
+	};
+
+	/* Audio amplifier (AW8737A) and simple-audio-card (ES8311 + ES7210) */
+	speaker_amp: audio-amplifier {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&m5ioe1 2 GPIO_ACTIVE_HIGH>; /* PYG3: PYB_SPK_PWR_EN */
+		VCC-supply = <&vcc_audio>;
+		sound-name-prefix = "PA";
+	};
+
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "CoreP4X ES8311";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,bitclock-master = <&codec_dai>;
+		simple-audio-card,frame-master = <&codec_dai>;
+		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,aux-devs = <&speaker_amp>, <&es7210>;
+		simple-audio-card,widgets = "Speaker", "Speaker", "Microphone", "Mic";
+		simple-audio-card,routing = "Speaker", "PA OUTL", "PA INL", "OUT",
+					   "MIC1", "Mic";
+
+		simple-audio-card,cpu {
+			sound-dai = <&i2s0>;
+			system-clock-direction-out;
+		};
+
+		codec_dai: simple-audio-card,codec {
+			sound-dai = <&es8311>;
+		};
+	};
+
+	/* Optional Stamp-AddOn C6 For P4 reset sequencing */
+	c6_pwrseq: mmc-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&p4_pinctrl 42 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <1500>;
+	};
+
+	/* microSD slot over fast MMIO bit-bang SPI */
+	spi_sd: spi-fastbb {
+		compatible = "espressif,esp32p4-fastbb-spi";
+		reg = <0x500e0000 0x200>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		espressif,sck-pin = <10>;
+		espressif,mosi-pin = <7>;
+		espressif,miso-pin = <8>;
+		espressif,cs-pin = <50>;
+		/* Requested through gpiolib so pinctrl sets IO MUX/matrix/IE. */
+		fastbb-sck-gpios = <&p4_pinctrl 10 GPIO_ACTIVE_HIGH>;
+		fastbb-mosi-gpios = <&p4_pinctrl 7 GPIO_ACTIVE_HIGH>;
+		fastbb-miso-gpios = <&p4_pinctrl 8 GPIO_ACTIVE_HIGH>;
+		fastbb-cs-gpios = <&p4_pinctrl 50 GPIO_ACTIVE_HIGH>;
+		vmmc-supply = <&vcc_l3b>;
+		status = "okay";
+
+		mmc@0 {
+			compatible = "mmc-spi-slot";
+			reg = <0>;
+			spi-max-frequency = <20000000>;
+			voltage-ranges = <3200 3400>;
+			cd-gpios = <&m5ioe1 12 GPIO_ACTIVE_LOW>; /* PYG13: PYB_SD_DEC */
+		};
+	};
+};
+
+/*
+ * Internal I2C0 (SCL=GPIO9, SDA=GPIO11, routed to M5-Bus Pin 18/17).
+ * Keep 100 kHz Standard Mode for M5PM1 compatibility.
+ */
+&{/soc} {
+	/* TRM ch.9 System and Memory - CPU and DMA aliases of HP L2MEM. */
+	dma-noncoherent;
+	dma-ranges = <0x48000000 0x48000000 0x04000000>,
+		     <0x4ff40000 0x8ff40000 0x60000>;
+
+	dsi_ctrl: display-controller@500a0000 {
+		compatible = "espressif,esp32p4-idf-dsi";
+		reg = <0x500a0000 0x1000 0x500e603c 0x04>;
+		interrupt-parent = <&{/soc/interrupt-controller@20800000}>;
+		interrupts = <86 4>;
+	};
+
+	/* LP peripheral syscon (LP I2C/UART/SPI clock selects). */
+	lpperi: syscon@50120000 {
+		compatible = "espressif,esp32p4-lpperi", "syscon";
+		reg = <0x50120000 0x100>;
+	};
+
+	p4_pinctrl: pinctrl@500e0000 {
+		compatible = "m5stack,corep4x-peripheral-pinctrl";
+		/* HP GPIO/IOMUX + LP GPIO/IOMUX (GPIO0-15 incl. I2C0 SCL/SDA 9/11). */
+		reg = <0x500e0000 0x700>, <0x500e1000 0x100>,
+		      <0x5012a000 0x200>, <0x5012b000 0x100>;
+		clocks = <&periphclk ESP32P4_CLK_IOMUX>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&p4_pinctrl 0 0 57>;
+
+		pins_i2c0: i2c0-pins {
+			function = "corep4x-i2c0";
+		};
+
+		pins_i2c1: i2c1-pins {
+			function = "corep4x-i2c1";
+		};
+
+		pins_emac_rmii: emac-rmii-pins {
+			function = "corep4x-emac-rmii";
+		};
+
+		pins_emac_mdio: emac-mdio-pins {
+			function = "corep4x-emac-mdio";
+		};
+
+		pins_i2s0: i2s0-pins {
+			function = "corep4x-i2s0";
+		};
+
+		pins_sdmmc1: sdmmc1-pins {
+			function = "corep4x-sdmmc1";
+		};
+	};
+
+	i2c0: i2c@500c4000 {
+		compatible = "espressif,esp32p4-rev1-i2c";
+		reg = <0x500c4000 0x100>;
+		interrupt-parent = <&{/soc/interrupt-controller@20800000}>;
+		interrupts = <44 4>;
+		clocks = <&periphclk ESP32P4_CLK_I2C0>;
+		resets = <&periphclk ESP32P4_RST_I2C0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_i2c0>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		/* Faces Keyboard3 (A003-V3, FW v03) via Faces Bottom3 on M5-Bus */
+		faces3_kbd: keyboard@8 {
+			compatible = "m5stack,faces-keyboard3";
+			reg = <0x08>;
+			m5stack,poll-interval-ms = <25>;
+			m5stack,led-mode = <0x00>;
+			m5stack,alt-as-ctrl;
+			status = "okay";
+		};
+
+		/* ES8311 audio codec (playback) */
+		es8311: codec@18 {
+			compatible = "everest,es8311";
+			reg = <0x18>;
+			/* fw_devlink: probe only after the M5IOE1 audio rail is on */
+			AVDD-supply = <&vcc_audio>;
+			clocks = <&periphclk ESP32P4_CLK_I2S0>;
+			clock-names = "mclk";
+			#sound-dai-cells = <0>;
+			status = "okay";
+		};
+
+		/*
+		 * ES7210 4-ch ADC: MIC1 = on-board MEMS mic, MIC3 = speaker AEC
+		 * loopback. I2S slave on the ES8311 clocks, SDOUT1 -> G5.
+		 */
+		es7210: adc@40 {
+			compatible = "everest,es7210";
+			reg = <0x40>;
+			AVDD-supply = <&vcc_audio>;
+			sound-name-prefix = "ADC";
+			status = "okay";
+		};
+
+		/* RX8130CE Real-Time Clock */
+		rtc@32 {
+			compatible = "epson,rx8130", "epson,rx8010";
+			reg = <0x32>;
+			status = "okay";
+		};
+
+		/* CST3530 480x480 capacitive touchscreen */
+		touchscreen@58 {
+			compatible = "hynitron,cst3530";
+			reg = <0x58>;
+			reset-gpios = <&m5ioe1 7 GPIO_ACTIVE_LOW>; /* PYG8: PYB_TP_RST */
+			touchscreen-size-x = <480>;
+			touchscreen-size-y = <480>;
+			status = "okay";
+		};
+
+		/* LSM6DS3TR-C 6-Axis IMU */
+		imu@6a {
+			compatible = "st,lsm6ds3tr-c";
+			reg = <0x6a>;
+			status = "okay";
+		};
+
+		/* M5PM1 PMIC (Safe shutdown/reboot & battery telemetry) */
+		m5pm1: pmic@6e {
+			compatible = "m5stack,m5pm1";
+			reg = <0x6e>;
+			system-power-controller;
+			status = "okay";
+		};
+
+		/* M5IOE1 (PY32L020) 14-GPIO + 4-PWM I/O Expander (0x4F on CoreP4X) */
+		m5ioe1: gpio-expander@4f {
+			compatible = "m5stack,m5ioe1";
+			reg = <0x4f>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			#pwm-cells = <3>;
+			gpio-line-names =
+				"PYB_AU_PWR_EN",
+				"PYB_USBA_OUT_EN",
+				"PYB_SPK_PWR_EN",
+				"PYB_P4USBC_OUT_EN",
+				"PYB_GROVE_PWR_EN",
+				"PY_CHG_STAT",
+				"PYG7_ADDR",
+				"PYB_TP_RST",
+				"PYB_LCD_BL_PWM",
+				"PYB_LCD_PWR_EN",
+				"PYB_LCD_RST",
+				"PYB_L3B_EN",
+				"PYB_SD_DEC",
+				"PYG14_NEOPIXEL";
+			status = "okay";
+		};
+	};
+
+	/* External I2C1 (PORT.A: SCL=GPIO16, SDA=GPIO18, M5-Bus Pin 20/19) */
+	i2c1: i2c@500c5000 {
+		compatible = "espressif,esp32p4-rev1-i2c";
+		reg = <0x500c5000 0x100>;
+		interrupt-parent = <&{/soc/interrupt-controller@20800000}>;
+		interrupts = <45 4>;
+		clocks = <&periphclk ESP32P4_CLK_I2C1>;
+		resets = <&periphclk ESP32P4_RST_I2C1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_i2c1>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+	};
+
+	/* USB 2.0 High-Speed Host on USB-A port (VBUS via M5IOE1 PYG2) */
+	usb_clkrst: syscon@50111048 {
+		compatible = "espressif,esp32p4-usb-clkrst", "syscon";
+		reg = <0x50111048 0x4>;
+	};
+
+	usb_phy: phy@5009c000 {
+		/* rev3.x: host D+/D- pulldowns are software-controlled in LP_SYS. */
+		compatible = "espressif,esp32p4-rev3-usb-phy";
+		reg = <0x5009c000 0x20>, <0x500e515c 0x4>, <0x50110204 0x4>;
+		reg-names = "utmi", "phy-ctrl", "usb-ctrl";
+		espressif,otg-clkrst = <&usb_clkrst>;
+		clocks = <&periphclk ESP32P4_CLK_USBHS>;
+		#phy-cells = <0>;
+	};
+
+	usb@50000000 {
+		compatible = "espressif,esp32p4-dwc2";
+		reg = <0x50000000 0x1000>;
+		interrupt-parent = <&{/soc/interrupt-controller@20800000}>;
+		interrupts = <93 4>;
+		phys = <&usb_phy>;
+		phy-names = "usb2-phy";
+		vbus-supply = <&vbus_usba>;
+		dr_mode = "host";
+		/* FS/LS devices behind a high-speed hub need split transactions. */
+		espressif,buffer-dma;
+		/*
+		 * dwc2 issues each complete-split from its IRQ handler; when that
+		 * is late the hub TT drops the interrupt-IN data, so HID release
+		 * reports get lost and keys autorepeat.  Run the root port at
+		 * full speed (the Raspberry Pi dwc_otg.speed=1 workaround): the
+		 * on-board hub then talks to FS devices without splits.
+		 */
+		maximum-speed = "full-speed";
+		dma-noncoherent;
+		status = "okay";
+	};
+
+	/* 10/100M RMII Ethernet with IP101GRI PHY (RST=GPIO52) */
+	emac: ethernet@50098000 {
+		compatible = "espressif,esp32p4-dwmac";
+		reg = <0x50098000 0x2000>;
+		memory-region = <&emac_dma>;
+		interrupt-parent = <&{/soc/interrupt-controller@20800000}>;
+		interrupts = <92 4>, <91 4>, <90 4>;
+		interrupt-names = "macirq", "eth_wake_irq", "eth_lpi";
+		clocks = <&periphclk ESP32P4_CLK_EMAC>,
+			 <&periphclk ESP32P4_CLK_EMAC_RMII>,
+			 <&periphclk ESP32P4_CLK_EMAC_PTP>;
+		clock-names = "stmmaceth", "rmii", "ptp_ref";
+		pinctrl-0 = <&pins_emac_rmii &pins_emac_mdio>;
+		pinctrl-names = "default";
+		phy-mode = "rmii";
+		phy-handle = <&ip101>;
+		max-speed = <100>;
+		snps,clk-csr = <4>;
+		snps,aal;
+		snps,pbl = <32>;
+		snps,no-pbl-x8;
+		status = "okay";
+
+		mdio {
+			compatible = "snps,dwmac-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ip101: ethernet-phy@1 {
+				reg = <1>;
+				reset-gpios = <&p4_pinctrl 52 GPIO_ACTIVE_LOW>;
+				reset-assert-us = <10000>;
+				reset-deassert-us = <30000>;
+			};
+		};
+	};
+
+	/* I2S0 audio controller: MCLK=G2, BCLK=G6, WS=G4, data out=G3 (ES8311), data in=G5 (ES7210) */
+	i2s0: i2s@500c6000 {
+		compatible = "espressif,esp32p4-i2s";
+		reg = <0x500c6000 0x1000>;
+		clocks = <&periphclk ESP32P4_CLK_I2S0>;
+		resets = <&periphclk ESP32P4_RST_I2S0>;
+		dmas = <&ahb_dma 1 3>, <&ahb_dma 0 3>;
+		dma-names = "tx", "rx";
+		pinctrl-0 = <&pins_i2s0>;
+		pinctrl-names = "default";
+		#sound-dai-cells = <0>;
+		espressif,external-card;
+		status = "okay";
+	};
+
+	/* Optional Stamp-AddOn C6 For P4 (SDIO Slot 1; enable when installed) */
+	sdmmc: mmc@50083000 {
+		compatible = "espressif,esp32p4-dw-mshc";
+		reg = <0x50083000 0x1000>;
+		interrupt-parent = <&{/soc/interrupt-controller@20800000}>;
+		interrupts = <23 4>;
+		clocks = <&periphclk ESP32P4_CLK_SDMMC>,
+			 <&periphclk ESP32P4_CLK_SDMMC>;
+		clock-names = "biu", "ciu";
+		assigned-clocks = <&periphclk ESP32P4_CLK_SDMMC>;
+		assigned-clock-rates = <40000000>;
+		pinctrl-0 = <&pins_sdmmc1>;
+		pinctrl-names = "default";
+		espressif,num-slots = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		c6_slot: slot@1 {
+			reg = <1>;
+			mmc-pwrseq = <&c6_pwrseq>;
+			bus-width = <4>;
+			max-frequency = <20000000>;
+			no-1-8-v;
+			non-removable;
+			cap-sdio-irq;
+			no-mmc;
+			no-sd;
+		};
+	};
+};
+
+&ahb_dma {
+	status = "okay";
+};
+
+/*
+ * physmap-core sizes the window as a power of two rounded *down*
+ * (BIT(fls64(size) - 1)), so the 3 MiB slot from esp32p4-16m.dtsi only
+ * exposed 2 MiB and a >2 MiB SquashFS failed to mount. Describe 4 MiB up to
+ * the end of the 16 MiB flash map; pack-fit.py still limits the image to the
+ * 3 MiB rootfs slot and the last MiB is only readable through this ROM MTD.
+ */
+&{/rootfs@40c00000} {
+	reg = <0x40c00000 0x00400000>;
+};
+
+/*
+ * The HP peripheral clock/reset controller is disabled in esp32p4.dtsi.
+ * Every CoreP4X peripheral (IOMUX/pinctrl, I2C, AHB GDMA, USB, EMAC, I2S,
+ * SDMMC) takes its clock from here; without it pinctrl fails with
+ * "IOMUX clock unavailable" and the whole I2C/display tree never probes.
+ * Same register/parent set as the Waveshare ESP32-P4 board.
+ */
+&periphclk {
+	/delete-property/ status;
+	espressif,lpperi = <&lpperi>;
+	reg = <0x500e6000 0x100>, <0x5011104c 0x4>,
+	      <0x50111040 0x4>, <0x500e514c 0x4>, <0x50111000 0x4>;
+	clocks = <&xtal>, <&pll_f160m>, <&rmii_ref>, <&parlio_rx_pad>;
+};

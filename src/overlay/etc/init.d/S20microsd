@@ -1,0 +1,27 @@
+#!/bin/sh
+# Mount CoreP4X MicroSD card (ext4/ext2/vfat) at /mnt/sd if inserted.
+
+MOUNT_POINT="/mnt/sd"
+
+case "$1" in
+start)
+	mkdir -p "${MOUNT_POINT}"
+	for dev in /dev/mmcblk0p1 /dev/mmcblk0; do
+		if [ -b "${dev}" ]; then
+			if mount -o rw,noatime "${dev}" "${MOUNT_POINT}" 2>/dev/null; then
+				echo "Mounted MicroSD (${dev}) at ${MOUNT_POINT}"
+				exit 0
+			fi
+		fi
+	done
+	;;
+stop)
+	if mountpoint -q "${MOUNT_POINT}" 2>/dev/null; then
+		umount "${MOUNT_POINT}" 2>/dev/null || true
+	fi
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac

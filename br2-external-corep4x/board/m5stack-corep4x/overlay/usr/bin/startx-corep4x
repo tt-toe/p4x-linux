@@ -1,0 +1,26 @@
+#!/bin/sh
+# Launch TinyX (Xfbdev) + dwm + st / FLTK from the CoreP4X MicroSD image.
+set -eu
+
+SD="/mnt/sd"
+
+if ! mountpoint -q "${SD}" 2>/dev/null; then
+	/etc/init.d/S20microsd start || true
+fi
+
+if [ ! -x "${SD}/usr/bin/Xfbdev" ]; then
+	echo "ERROR: ${SD}/usr/bin/Xfbdev not found. Insert the CoreP4X X11 MicroSD card." >&2
+	exit 1
+fi
+
+for d in dev proc sys tmp; do
+	mkdir -p "${SD}/${d}"
+	if ! mountpoint -q "${SD}/${d}" 2>/dev/null; then
+		mount --bind "/${d}" "${SD}/${d}"
+	fi
+done
+
+mkdir -p "${SD}/tmp/.X11-unix"
+chmod 1777 "${SD}/tmp" "${SD}/tmp/.X11-unix"
+
+exec chroot "${SD}" /usr/bin/corep4x-x11-session "$@"
