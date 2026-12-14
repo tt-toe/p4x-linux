@@ -6357,10 +6357,10 @@ index 00000000..e8ef86f6
 +
 +#endif /* _ESP32P4_DSI_ST7102_H_ */
 diff --git a/board/espressif/esp32p4/psram-handoff.h b/board/espressif/esp32p4/psram-handoff.h
-index 1cb71bc9..9bbc8b4f 100644
+index 1cb71bc9..2912de0d 100644
 --- a/board/espressif/esp32p4/psram-handoff.h
 +++ b/board/espressif/esp32p4/psram-handoff.h
-@@ -3,16 +3,17 @@
+@@ -3,24 +3,31 @@
  #define ESP32P4_PSRAM_HANDOFF_H
  
  #include <linux/compiler.h>
@@ -6380,6 +6380,22 @@ index 1cb71bc9..9bbc8b4f 100644
  #define P4_FIT_MAGIC_XIP 0x50344658u
  /* TRM ch.9 System and Memory - MSPI maps NOR into the CPU instruction window. */
  #define P4_FLASH_WIN 0x40000000u
++/*
++ * The DTB sits in the free 64 KiB just below the XIP kernel so the SquashFS
++ * can follow the kernel directly (pack-fit.py) and the flash image stays
++ * compact. The kernel may grow up to 0xc00000, leaving room for a 4 MiB
++ * rootfs MTD window inside the 16 MiB flash map.
++ */
+ #define P4_FIT_IMAGE_OFF 0x200000u
+-#define P4_FIT_DTB_OFF 0xb00000u
++#define P4_FIT_DTB_OFF 0x1f0000u
+ #define P4_FIT_IMAGE (P4_FLASH_WIN + P4_FIT_IMAGE_OFF)
+ #define P4_FIT_DTB (P4_FLASH_WIN + P4_FIT_DTB_OFF)
+-#define P4_FIT_IMAGE_FLASH_LIMIT (P4_FIT_DTB_OFF - P4_FIT_IMAGE_OFF)
++#define P4_FIT_IMAGE_FLASH_LIMIT 0x00a00000u
+ #define P4_FIT_DTB_LIMIT 0x00010000u
+ #define P4_FIT_HASH_SIZE 32u
+ 
 diff --git a/board/espressif/esp32p4/rev3.config b/board/espressif/esp32p4/rev3.config
 new file mode 100644
 index 00000000..c1af9bb4

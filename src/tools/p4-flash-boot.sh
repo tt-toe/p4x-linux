@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Repack the CoreP4X flash image from the bundled SPL/U-Boot + src/out-corep4x images,
 # flash only the changed slices and capture the boot log.
-#   KERNEL=1  also flash the xipImage slot (0x200000..0xB00000)
-#   ROOTFS=1  also flash the rootfs slot (0xC00000..0xF00000)
+#   KERNEL=1  also flash the xipImage and the rootfs that follows it
+#   ROOTFS=1  also flash the rootfs (offset from p4-layout.txt)
 #   DTB=path  override the DTB, XIP=path override the kernel
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd)
@@ -20,9 +20,11 @@ python3 - "$T" "${KERNEL:-0}" "${ROOTFS:-0}" <<'PY'
 import sys
 t, kernel, rootfs = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1"
 d = open(t + "/p4_full_flash.bin", "rb").read()
-sl = [(0x2000, 0xF0000), (0xF0000, 0x200000), (0xB00000, 0xB10000)]
-if kernel: sl.append((0x200000, 0xB00000))
-if rootfs: sl.append((0xC00000, 0xF00000))
+lay = dict(l.split() for l in open(t + "/p4-layout.txt"))
+# 0xF0000..0x200000: FIT header, U-Boot and the DTB (which holds the rootfs offset)
+sl = [(0x2000, 0xF0000), (0xF0000, 0x200000)]
+if kernel: sl.append((0x200000, len(d)))
+elif rootfs: sl.append((int(lay["rootfs"], 16), len(d)))
 with open(t + "/slices.txt", "w") as f:
     for a, b in sl:
         n = f"{t}/slice-{a:06x}.bin"

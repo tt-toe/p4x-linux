@@ -14,8 +14,8 @@ U-Boot (uboot-p4.bin)        SRAM 0x4FF40000; starts the power-on chime, shows t
 Linux 6.18 (xipImage, XIP from flash 0x200000), 32 MiB PSRAM at 0x48000000
   |  MMU-flavored: shared PSRAM remapper (64 KiB pages) + per-hart PMP (32 entries)
   |  SMP: both HP cores online
-  |-- DTB     esp32p4-m5stack-corep4x-mmu.dtb (flash 0xB00000)
-  |-- rootfs  SquashFS, 64 KiB blocks (flash 0xC00000), musl static-pie BusyBox
+  |-- DTB     esp32p4-m5stack-corep4x-mmu.dtb (flash 0x1F0000)
+  |-- rootfs  SquashFS, 64 KiB blocks (flash: next 64 KiB after the kernel), musl static-pie BusyBox
   |-- console USB Serial/JTAG (ttyGS0) + LCD fbcon (tty1)
   `-- board drivers: M5IOE1, M5PM1, ST7102 DSI fb, Faces Keyboard3, CST3530,
       fastbb SPI microSD, RX8130CE, IP101GRI EMAC, DWC2 USB host, I2S + ES8311/ES7210
@@ -147,22 +147,29 @@ At start-up the SPL prints the previous boot's record (`P4SPL: previous boot cru
 | `50` / `51` / `56` / `57` / `5f` | U-Boot board_init / late_init / USB mirror gave up / no host / jump to Linux |
 | `60` / `80` / `70` | kernel setup_arch / Faces Keyboard3 attached / ST7102 panel on |
 
-## 4. Flash layout (16 MiB)
+## 4. Flash layout (16 MiB flash, compact image)
 
 | Offset | Size | Content | Use |
 |---|---|---|---|
 | `0x002000` | up to `0x0EE000` | `spl-p4-200.bin` | ROM -> SRAM `0x4FF6B000` |
 | `0x0F0000` | 64 KiB | FIT manifest | checked by SPL/U-Boot |
 | `0x100000` | 172 KiB | `uboot-p4.bin` | SRAM `0x4FF40000` |
-| `0x200000` | 9 MiB | `xipImage` | XIP at `0x40200000` |
-| `0xB00000` | 64 KiB | DTB | `0x40B00000` |
-| `0xC00000` | 3 MiB | `rootfs.squashfs` | read-only; the DT physmap window is 4 MiB because physmap rounds windows down to a power of two |
-| `0xF00000` | 1 MiB | reserved | — |
+| `0x1F0000` | 64 KiB | DTB | copied to PSRAM by U-Boot |
+| `0x200000` | up to 10 MiB | `xipImage` | XIP at `0x40200000` |
+| kernel end, 64 KiB aligned | up to 3 MiB | `rootfs.squashfs` | read-only; the DT physmap window is 4 MiB because physmap rounds windows down to a power of two |
+
+The DTB and kernel offsets are shared by `pack-fit.py` and U-Boot's
+`psram-handoff.h`. The rootfs has no fixed slot: `pack-fit.py` puts it on the
+first 64 KiB boundary after the kernel, writes that address into the packed
+DTB's `rootfs@40c00000` `reg` (the node name is only a placeholder), and
+records it in `p4-layout.txt`. `p4-corep4x_full_flash.bin` ends at the rootfs
+(about 10 MiB) instead of being padded to 16 MiB; the rest of the flash is
+unused.
 
 ## 5. Source layout and the two-tree rule
 
 ```text
-p4x/
+p4x-linux/
 ├── AGENTS.md                  agent rules
 ├── Makefile                   sync / check-sync / test / image
 ├── docs/                      design references (this directory)
@@ -229,7 +236,9 @@ esptool --chip esp32p4 --port /dev/ttyACM0 --baud 460800 \
 ```
 
 To flash parts only, cut slices out of the full image: SPL `0x2000`,
-FIT `0xF0000`..`0xB10000`, rootfs `0xC00000`. Write them with
+FIT manifest + U-Boot + DTB `0xF0000`..`0x200000`, kernel and rootfs from
+`0x200000` (the rootfs offset is in `p4-layout.txt`). The DTB carries the
+rootfs offset, so rewrite it whenever the kernel size changes. Write them with
 `--no-stub --after no-reset` if the stub is unreliable. Console: USB-C,
 115200 8N1 (baud is ignored by USB Serial/JTAG).
 

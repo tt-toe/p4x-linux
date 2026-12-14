@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Pack a standard fixed-position external-data FIT into the original P4 slots.
+"""Pack a standard fixed-position external-data FIT plus the SquashFS rootfs
+into a compact CoreP4X flash image.
 No IDF loader/app is installed. No flash device or network is accessed.
+
+Layout: SPL 0x2000, FIT header 0xf0000, U-Boot 0x100000, DTB 0x1f0000,
+XIP kernel 0x200000, then the rootfs on the next 64 KiB boundary after the
+kernel. The rootfs offset is written into the packed DTB's rootfs MTD node,
+and the image ends at the rootfs instead of being padded to 16 MiB.
 
 M5Stack CoreP4X copy of esp32-s31-linux-main/.../esp32-p4/pack-fit.py.
 ESP32-P4 v3.x moves the firmware SRAM window (U-Boot proper + SPL) from
@@ -33,10 +39,12 @@ out = a.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 spl_base = a.sram_base + 0x2B000
 fit_off, capacity = 0xF0000, 16 << 20
+flash_win = 0x40000000
+# Offsets and limits must match board/espressif/esp32p4/psram-handoff.h.
 devices = [
     ("uboot", a.uboot, "standalone", "u-boot", 0x100000, a.sram_base, 0x2B000),
-    ("linux", a.linux, "kernel", "linux", 0x200000, 0x40200000, 0x900000),
-    ("dtb", a.dtb, "flat_dt", "linux", 0xB00000, 0x40B00000, 0x10000),
+    ("linux", a.linux, "kernel", "linux", 0x200000, 0x40200000, 0xA00000),
+    ("dtb", a.dtb, "flat_dt", "linux", 0x1F0000, 0x401F0000, 0x10000),
 ]
 spl = a.spl.read_bytes()
 if not (
@@ -49,12 +57,13 @@ if not (
 addr, n = struct.unpack_from("<II", spl, 24)
 if addr != spl_base or not 0 < n < 0xB000 or n > len(spl) - 33:
     p.error("SPL segment lies outside its reserved SRAM or ESP image")
-rootfs_off = 0xC00000
-persist_off = 0xF00000
+# physmap rounds the MTD window down to a power of two, so the DT always
+# describes 4 MiB; the image itself is limited to the 3 MiB rootfs slot.
+rootfs_node, rootfs_window, rootfs_limit = "/rootfs@40c00000", 0x400000, 0x300000
 rootfs = a.rootfs.read_bytes()
 if (
     len(rootfs) < 96
-    or len(rootfs) > persist_off - rootfs_off
+    or len(rootfs) > rootfs_limit
     or rootfs[:4] != b"hsqs"
 ):
     p.error("expected a SquashFS image fitting the 3 MiB rootfs slot")
@@ -76,6 +85,18 @@ with tempfile.TemporaryDirectory(dir=out) as td:
                 f"{name} outside board slot "
                 f"({len(payload)} bytes, limit {limit})"
             )
+        if name == "linux":
+            kernel_end = 0x200000 + len(payload)
+            rootfs_off = (kernel_end + 0xFFFF) & ~0xFFFF
+            if rootfs_off + rootfs_window > capacity:
+                p.error("no room for the rootfs window after the kernel")
+        if name == "dtb":
+            (t / "dtb.bin").write_bytes(payload)
+            run("fdtput", "-t", "x", t / "dtb.bin", rootfs_node, "reg",
+                f"{flash_win + rootfs_off:x}", f"{rootfs_window:x}")
+            payload = (t / "dtb.bin").read_bytes()
+            if not 64 <= len(payload) <= limit:
+                p.error(f"patched dtb exceeds {limit} bytes")
         stored[name] = payload
         (t / (name + ".bin")).write_bytes(payload)
         entry = "" if name == "dtb" else f"entry = <0x{dest:x}>;"
@@ -137,7 +158,9 @@ with tempfile.TemporaryDirectory(dir=out) as td:
     end = max(off + len(stored[name]) for name, _, _, _, off, _, _ in devices)
     fit = bytearray(b"\xff" * (end - fit_off))
     fit[: len(header)] = header
-    flash = bytearray(b"\xff" * capacity)
+    image_end = rootfs_off + len(rootfs)
+    image_end += -image_end % 0x1000
+    flash = bytearray(b"\xff" * image_end)
     flash[0x2000 : 0x2000 + len(spl)] = spl
     for name, _, _, _, off, _, _ in devices:
         payload = stored[name]
@@ -148,3 +171,10 @@ with tempfile.TemporaryDirectory(dir=out) as td:
     (out / "p4-fit-linux.bin").write_bytes(stored["linux"])
     (out / "p4.itb").write_bytes(fit)
     (out / "p4_full_flash.bin").write_bytes(flash)
+    (out / "p4-layout.txt").write_text(
+        f"rootfs 0x{rootfs_off:x}\nend 0x{image_end:x}\n"
+    )
+    print(
+        f"kernel 0x200000..0x{kernel_end:x}, rootfs 0x{rootfs_off:x}, "
+        f"image {image_end} bytes"
+    )

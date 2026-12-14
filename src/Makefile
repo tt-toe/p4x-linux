@@ -74,6 +74,6 @@ help:
 		'Standalone src/ build commands:' \
 		'  make -C src bootstrap   Clone Buildroot into src/buildroot' \
 		'  make -C src sync        Sync src/ raw sources to br2-external-corep4x/' \
-		'  make -C src image       Build p4-corep4x_full_flash.bin (16 MiB Flash)' \
+		'  make -C src image       Build p4-corep4x_full_flash.bin (compact image for the 16 MiB flash)' \
 		'  make -C src sd-image    Build corep4x-microsd.img (TinyX/Xfbdev + dwm + st + FLTK)' \
 		'  make -C src linux       Build kernel only'

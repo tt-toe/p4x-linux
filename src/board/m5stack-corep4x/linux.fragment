@@ -104,3 +104,11 @@ CONFIG_MMC_PWRSEQ_SIMPLE=y
 # exFAT for USB storage
 CONFIG_EXFAT_FS=y
 CONFIG_EXFAT_DEFAULT_IOCHARSET="utf8"
+
+# Flash size: drop features nothing on the board uses (the XIP kernel is
+# stored uncompressed, so every byte lands in flash).
+# CONFIG_SWAP is not set
+# CONFIG_FTRACE is not set
+# CONFIG_DEBUG_BUGVERBOSE is not set
+# CONFIG_SND_VERBOSE_PROCFS is not set
+# CONFIG_SND_SUPPORT_OLD_API is not set

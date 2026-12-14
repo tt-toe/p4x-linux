@@ -585,9 +585,10 @@
 /*
  * physmap-core sizes the window as a power of two rounded *down*
  * (BIT(fls64(size) - 1)), so the 3 MiB slot from esp32p4-16m.dtsi only
- * exposed 2 MiB and a >2 MiB SquashFS failed to mount. Describe 4 MiB up to
- * the end of the 16 MiB flash map; pack-fit.py still limits the image to the
- * 3 MiB rootfs slot and the last MiB is only readable through this ROM MTD.
+ * exposed 2 MiB and a >2 MiB SquashFS failed to mount. Describe 4 MiB;
+ * pack-fit.py still limits the image to 3 MiB. The address is a placeholder:
+ * pack-fit.py places the rootfs right after the XIP kernel and rewrites this
+ * reg in the packed DTB.
  */
 &{/rootfs@40c00000} {
 	reg = <0x40c00000 0x00400000>;
