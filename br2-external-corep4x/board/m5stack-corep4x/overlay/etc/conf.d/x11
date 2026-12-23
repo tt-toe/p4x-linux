@@ -1,0 +1,2 @@
+# Account that dwm, st and the X programs run as (Xfbdev itself runs as root).
+X_USER=user

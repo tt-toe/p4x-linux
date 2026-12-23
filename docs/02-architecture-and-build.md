@@ -173,6 +173,24 @@ records it in `p4-layout.txt`. `p4-corep4x_full_flash.bin` ends at the rootfs
 (about 10 MiB) instead of being padded to 16 MiB; the rest of the flash is
 unused.
 
+### 4.1 Writable area: last 4 MiB (`0xC00000`..`0xFFFFFF`)
+
+`esp32p4-flash.c` registers it as MTD `config` (`/dev/mtd1`, `/dev/mtdblock1`, 8 KiB erase
+blocks). `pack-fit.py` fails if the image reaches it, so writing a new image keeps its
+contents; `esptool erase-flash` does not.
+
+The kernel executes from the same flash, which cannot be read during an erase or program.
+Each operation stops both harts with `stop_machine()` and runs `p4_flash_ram()` from PSRAM.
+Rules for that function:
+
+- No calls, and no constants or jump tables in flash. Even `writel()` calls a function in
+  flash. `check-flash-ram.py` checks the linked kernel and fails the image build.
+- It refuses addresses below `0xC00000`.
+
+Measured on the board: at most 3.2 ms per stop when idle, 41 ms during boot (including the
+wait for both harts); 4 MiB rewritten in 17 s with X running. The maxima are in
+`/sys/module/esp32p4_flash/parameters/`.
+
 ## 5. Source layout and the two-tree rule
 
 ```text

@@ -177,6 +177,28 @@ PATCH_SPECS: tuple[PatchSpec, ...] = (
         makefile_path="sound/soc/codecs/Makefile",
         makefile_addition="obj-$(CONFIG_SND_SOC_ES7210)\t+= es7210.o\n",
     ),
+    PatchSpec(
+        patch_name="0008-mtd-esp32p4-flash.patch",
+        subject="mtd: devices: add ESP32-P4 boot flash driver for the last 4 MiB",
+        description=(
+            "Make the unused end of the CoreP4X boot flash writable. The kernel\n"
+            "executes from the same chip, so both harts are stopped in PSRAM code\n"
+            "during each erase and program operation.\n"
+        ),
+        new_files=(("drivers/mtd/esp32p4-flash.c", "drivers/mtd/devices/esp32p4-flash.c"),),
+        kconfig_path="drivers/mtd/devices/Kconfig",
+        kconfig_anchor="endmenu",
+        kconfig_addition=(
+            'config MTD_ESP32P4_FLASH\n'
+            '\tbool "ESP32-P4 boot flash, last 4 MiB (CoreP4X)"\n'
+            '\tdepends on SOC_ESP32P4 && ESP32P4_XIP && MTD\n'
+            '\thelp\n'
+            '\t  Writable MTD device on the unused end of the flash that the\n'
+            '\t  kernel executes from.\n'
+        ),
+        makefile_path="drivers/mtd/devices/Makefile",
+        makefile_addition="obj-$(CONFIG_MTD_ESP32P4_FLASH)\t+= esp32p4-flash.o\n",
+    ),
 )
 
 
@@ -239,10 +261,13 @@ def collect_file_copies() -> list[tuple[Path, Path]]:
     ]
     for name in (
         "linux.fragment",
+        "busybox.fragment",
+        "users.txt",
         "post-build.sh",
         "post-image.sh",
         "post-image-sd.sh",
         "pack-fit.py",
+        "check-flash-ram.py",
         # ESP32-P4 rev3.x SPL/U-Boot for CoreP4X (prebuilt + reproducible source)
         "firmware/spl-p4-200.bin",
         "firmware/uboot-p4.bin",

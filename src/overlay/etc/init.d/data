@@ -1,0 +1,56 @@
+#!/sbin/openrc-run
+description="Writable /data (microSD partition 2, or RAM), with /root and /home on it"
+
+PART=/dev/mmcblk0p2
+
+depend()
+{
+	after microsd
+}
+
+start()
+{
+	ebegin "Mounting /data"
+	if ! mountinfo -q /data; then
+		if [ -b "${PART}" ] && mount -t ext4 -o noatime,noinit_itable "${PART}" /data; then
+			:
+		elif mount -t tmpfs -o size=4m,mode=755 tmpfs /data; then
+			ewarn "/data is in RAM: files are lost at power-off (see corep4x-data-setup)"
+		else
+			eend 1
+			return 1
+		fi
+	fi
+
+	# First use: start from the read-only copies.
+	if [ ! -d /data/root ]; then
+		mkdir -m 0700 /data/root && cp -a /root/. /data/root/
+	fi
+	mkdir -p /data/home
+	mountinfo -q /root || mount --bind /data/root /root
+	mountinfo -q /home || mount --bind /data/home /home
+	# Homes of the accounts in passwd, also of ones added on another card.
+	while IFS=: read -r name _ uid gid _ home _; do
+		if [ "${uid}" -ge 1000 ] && [ "${uid}" -lt 65534 ] &&
+		   [ "${home}" = "/home/${name}" ] && [ ! -e "${home}" ]; then
+			mkdir -m 0700 "${home}" && chown "${uid}:${gid}" "${home}"
+		fi
+	done < /etc/passwd
+	mountinfo -q /root && mountinfo -q /home
+	eend $?
+}
+
+stop()
+{
+	local d ret=0
+
+	ebegin "Unmounting /data"
+	sync
+	# A shell in /root or /home keeps it busy; at shutdown init unmounts it later.
+	for d in /home /root /data; do
+		if mountinfo -q "${d}"; then
+			umount "${d}" || ret=1
+		fi
+	done
+	eend "${ret}"
+}

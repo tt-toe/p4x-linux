@@ -20,6 +20,12 @@ for f in "${dtb}" "${spl}" "${uboot}"; do
 	fi
 done
 
+for linux in "${BUILD_DIR}"/linux-*/vmlinux; do
+	[ -f "${linux}" ] || continue
+	python3 "${board_dir}/check-flash-ram.py" "$(ls "${HOST_DIR}"/bin/riscv32*-objdump | head -n 1)" \
+		"${linux}" "${linux%/vmlinux}/System.map"
+done
+
 out="${images}/fit-200/corep4x"
 python3 "${pack_fit}" --mkimage "${HOST_DIR}/bin/mkimage" \
 	--rootfs "${images}/rootfs.squashfs" \

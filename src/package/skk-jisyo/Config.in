@@ -1,0 +1,8 @@
+config BR2_PACKAGE_SKK_JISYO
+	bool "skk-jisyo (Japanese input dictionary for st)"
+	depends on BR2_PACKAGE_ST
+	help
+	  SKK-JISYO.L in the indexed UTF-8 form that the Japanese input of
+	  st reads from the microSD card (about 5.6 MB).
+
+	  https://github.com/skk-dev/dict

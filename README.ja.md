@@ -77,7 +77,7 @@ src/out-corep4x/images/p4-corep4x_full_flash.bin
 ```
 
 その他のコマンド:
-- `make test`: キーボードドライバのホスト単体テスト
+- `make test`: キーボードドライバと日本語入力のホスト単体テスト
 - `make check-sync`: 生成されるBuildrootとの同期確認
 - `make -C src help`: ターゲット一覧
 
@@ -97,12 +97,12 @@ ESP32-P4 rev v3.x用のビルド済みSPL/U-Bootは `src/board/m5stack-corep4x/f
 
 ## 使い方
 
-- **画面**: `tty1` にrootシェルが出ます。Faces Keyboard3で入力します（USB-Aへ接続したキーボードでも可）。
+- **画面**: `tty1` にログイン画面が出ます。`user` か `root` でログインします（パスワードなし。`passwd` で設定できます）。Faces Keyboard3で入力します（USB-Aへ接続したキーボードでも可）。
   - `aA`: Shift（1回押すと次の1文字だけ、2回押すとロック）
   - `SYM`: 数字と記号
   - `FN`: 矢印・Tab・Esc・Home/End/PgUp/PgDn・括弧類
   - `ALT`: Ctrlとして動作
-- **シリアルコンソール接続**: ホスト上で `/dev/ttyACM0` を開き（例: `tio /dev/ttyACM0`）、`root` でログインします（パスワードなし）。
+- **シリアルコンソール接続**: ホスト上で `/dev/ttyACM0` を開き（例: `tio /dev/ttyACM0`）、`root` か `user` でログインします（パスワードなし）。
 - **バッテリー駆動**: Faces Bottom3背面のスイッチをONにし、CoreP4Xの電源ボタンを1回押すと外部電源なしで起動します。完全に電源を切るときは背面スイッチをOFFにします。
 - **音声**:
   ```sh
@@ -111,7 +111,7 @@ ESP32-P4 rev v3.x用のビルド済みSPL/U-Bootは `src/board/m5stack-corep4x/f
   amixer -c0 cset name='DAC Playback Volume' 191        # 0 dB
   amixer -c0 cset name='ADC MIC1 Capture Volume' 6      # マイクゲイン 18 dB
   ```
-  ルートファイルシステムは読み取り専用のSquashFSで、`/tmp` には書き込めません。ファイルは暫定的に `/dev`（RAM）、USBメモリ、マイクロSD上などに置いてください。
+  ルートファイルシステムは読み取り専用のSquashFSです。`/etc` の変更はフラッシュに、`/root`・`/home`・`/data` はmicroSDに保存されます。`/tmp` はRAM（4 MB）です。[docs/08](./docs/08-openrc-and-packages.md) §2を参照してください。
 - **バックライト調整**: `/sys/class/backlight/backlight/brightness`
 
 ## ドキュメント

@@ -46,6 +46,10 @@ base `esp32p4-dsi.c` / `esp32p4fb.c`. Init data comes from M5GFX
 5. **Backlight**: the fb node needs `backlight = <&backlight>`. Without it
    `esp32p4_dsi_create()` returns `-EINVAL` and nothing is displayed. The driver
    calls `backlight_enable()` after DISPON.
+6. **Clock registers**: `HP_SYS_CLKRST` is shared with the clock driver, and the microSD
+   probes at the same time on the other core. Both use `esp32p4_clkrst_lock`
+   (`patch_esp32p4_clkrst_lock()`). Without it a boot stopped once in about 65 after
+   "phy ldo"; that the missing lock was the cause is likely but not proven.
 
 DT rules:
 
@@ -70,10 +74,22 @@ DW-GDMA and the DSI bridge read the PSRAM framebuffer non-coherently.
 | Item | Value |
 |---|---|
 | I2C | `i2c0` `0x58` |
-| IRQ | GPIO1 (LPG1), active-low falling edge; polling fallback via `input_setup_polling()` |
+| IRQ | GPIO1 (LPG1), not wired in the DTS: polled every 20 ms |
+| Registers | 32-bit big-endian addresses; a command is a write of the address alone |
 | Reset | M5IOE1 `PYG8`, active-low: 10 ms low -> 50 ms high at probe |
 | Reports | MT type B (up to 5 points), `ABS_MT_POSITION_X/Y` 0..479, `BTN_TOUCH`, `ABS_X/Y` |
 | X11 | absolute pointer, `BTN_TOUCH` = button 1; Xfbdev grabs the event node ([07](./07-x11-tinyx-and-microsd.md) §3) |
+
+Protocol (from M5GFX `Touch_CST3530`; the CST328 one with 16-bit addresses and `0xD000`
+does not work: every read returns `0xff`):
+
+1. After reset: `D0000400`, 20 ms, `D0000400`, 20 ms, `D0000000`, `D0000C00`, `D0000100`.
+   Without these commands every read returns `0xff`; the driver then sends them again.
+2. Read 9 bytes from `D0070000`. Byte 3 = number of keys (high nibble) and points (low
+   nibble). 5-byte records follow from byte 4, keys first; read the rest without an address.
+3. Record: X low, Y low, pressure, X high (low nibble) / Y high (high nibble), contact ID
+   (low nibble) / state (high nibble, 0 = lifted).
+4. Write `D00002AB` after every report.
 
 ## 5. Boot logo
 

@@ -599,6 +599,14 @@
 	reg = <0x40c00000 0x00400000>;
 };
 
+/* Writable end of the boot flash; pack-fit.py keeps the image below it. */
+/ {
+	flash@5008d000 {
+		compatible = "m5stack,corep4x-config-flash";
+		reg = <0x5008d000 0x1000>, <0x40c00000 0x00400000>;
+	};
+};
+
 /*
  * The HP peripheral clock/reset controller is disabled in esp32p4.dtsi.
  * Every CoreP4X peripheral (IOMUX/pinctrl, I2C, AHB GDMA, USB, EMAC, I2S,

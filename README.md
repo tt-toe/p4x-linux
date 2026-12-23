@@ -77,7 +77,7 @@ src/out-corep4x/images/p4-corep4x_full_flash.bin
 ```
 
 Other targets:
-- `make test`: Run host unit tests for the keyboard driver
+- `make test`: Run host unit tests for the keyboard driver and the Japanese input
 - `make check-sync`: Verify synchronization with the generated Buildroot external tree
 - `make -C src help`: List all available targets
 
@@ -97,12 +97,12 @@ To rebuild them from source using the Buildroot toolchain, run `make image` then
 
 ## Usage
 
-- **Display**: A root shell appears on `tty1`. Type using Faces Keyboard3 (or a USB keyboard connected to the USB-A port).
+- **Display**: A login prompt appears on `tty1`: `user` or `root` (no passwords; set them with `passwd`). Type using Faces Keyboard3 (or a USB keyboard connected to the USB-A port).
   - `aA`: Shift (single tap for one-shot shift; double tap to lock)
   - `SYM`: Numbers and symbols
   - `FN`: Arrow keys, Tab, Esc, Home/End/PgUp/PgDn, and brackets
   - `ALT`: Acts as Ctrl
-- **Serial console**: Open `/dev/ttyACM0` on the host (e.g., `tio /dev/ttyACM0`) and log in as `root` (no password).
+- **Serial console**: Open `/dev/ttyACM0` on the host (e.g., `tio /dev/ttyACM0`) and log in as `root` or `user` (no password).
 - **Battery operation**: Turn ON the switch on the back of Faces Bottom3 and press the CoreP4X power button once to boot without external power. Turn the rear switch OFF to power off completely.
 - **Audio**:
   ```sh
@@ -111,7 +111,7 @@ To rebuild them from source using the Buildroot toolchain, run `make image` then
   amixer -c0 cset name='DAC Playback Volume' 191        # 0 dB
   amixer -c0 cset name='ADC MIC1 Capture Volume' 6      # Mic gain 18 dB
   ```
-  The root filesystem is a read-only SquashFS and `/tmp` is not writable. Temporary, store files in `/dev` (RAM), on a USB flash drive, or on a microSD card.
+  The root filesystem is a read-only SquashFS. Changes to `/etc` are kept on the flash, and `/root`, `/home` and `/data` are on the microSD card. `/tmp` is RAM (4 MB). See [docs/08](./docs/08-openrc-and-packages.md) §2.
 - **Backlight brightness**: `/sys/class/backlight/backlight/brightness`
 
 ## Documentation

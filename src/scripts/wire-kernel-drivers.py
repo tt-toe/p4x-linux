@@ -86,6 +86,22 @@ WIRINGS = (
         "obj-$(CONFIG_SPI_ESP32P4_FASTBB)\t+= spi-esp32p4-fastbb.o\n",
     ),
     (
+        "drivers/mtd/devices/Kconfig",
+        "CONFIG_MTD_ESP32P4_FLASH",
+        "MTD_ESP32P4_FLASH",
+        "endmenu",
+        (
+            'config MTD_ESP32P4_FLASH\n'
+            '\tbool "ESP32-P4 boot flash, last 4 MiB (CoreP4X)"\n'
+            '\tdepends on SOC_ESP32P4 && ESP32P4_XIP && MTD\n'
+            '\thelp\n'
+            '\t  Writable MTD device on the unused end of the flash that the\n'
+            '\t  kernel executes from.\n\n'
+        ),
+        "drivers/mtd/devices/Makefile",
+        "obj-$(CONFIG_MTD_ESP32P4_FLASH)\t+= esp32p4-flash.o\n",
+    ),
+    (
         "sound/soc/codecs/Kconfig",
         "CONFIG_SND_SOC_ES7210",
         "SND_SOC_ES7210",
@@ -1262,6 +1278,104 @@ def patch_esp32p4_mmu_lost_stores(linux_dir: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def patch_esp32p4_flash_cache(linux_dir: Path) -> None:
+    """Let esp32p4-flash.c drop stale cache lines of the flash window.
+
+    The base cache helpers accept PSRAM addresses only.
+    """
+    path = linux_dir / "drivers" / "cache" / "esp32p4_cache.c"
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    if "esp32p4_flash_cache_invalidate" in text:
+        return
+    anchor = "static void p4_cache_dma_op(phys_addr_t paddr, size_t size, u32 op)\n"
+    if text.count(anchor) != 1:
+        raise RuntimeError("esp32p4_cache.c anchor not found: p4_cache_dma_op")
+    block = (
+        "/* corep4x: flash window only; its lines are never dirty. */\n"
+        "int esp32p4_flash_cache_invalidate(u32 start, u32 size);\n"
+        "int esp32p4_flash_cache_invalidate(u32 start, u32 size)\n"
+        "{\n"
+        "\tu32 end = ALIGN(start + size, P4_DMA_CACHE_ALIGN);\n"
+        "\tunsigned long flags;\n"
+        "\tint ret;\n\n"
+        "\tstart = ALIGN_DOWN(start, P4_DMA_CACHE_ALIGN);\n"
+        "\tif (start < 0x40000000u || end > 0x41000000u || end <= start ||\n"
+        "\t    end - start > SZ_64K)\n"
+        "\t\treturn -EINVAL;\n"
+        "\traw_spin_lock_irqsave(&p4_cache_engine_lock, flags);\n"
+        "\tret = p4_cache_dma_sync(start, end - start, P4_CACHE_L1D,\n"
+        "\t\t\t\tP4_CACHE_SYNC_INV);\n"
+        "\tif (!ret)\n"
+        "\t\tret = p4_cache_dma_sync(start, end - start, P4_CACHE_L2,\n"
+        "\t\t\t\t\tP4_CACHE_SYNC_INV);\n"
+        "\traw_spin_unlock_irqrestore(&p4_cache_engine_lock, flags);\n"
+        "\treturn ret;\n"
+        "}\n\n"
+    )
+    path.write_text(text.replace(anchor, block + anchor, 1), encoding="utf-8")
+
+
+def patch_esp32p4_clkrst_lock(linux_dir: Path) -> None:
+    """One lock for the HP_SYS_CLKRST registers in the clock and DSI drivers.
+
+    Both read, change and write back the same registers (0x18: DSI and SDMMC
+    bus clocks, 0x38: DSI PLL reference and SDIO clock edges). The microSD
+    probes asynchronously, so a lost update could leave the DSI without its
+    clock; the next access to it then hangs both cores at boot.
+    """
+    clk = linux_dir / "drivers" / "clk" / "clk-esp32p4-peripheral.c"
+    dsi = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4-dsi.c"
+    if not clk.is_file() or not dsi.is_file():
+        return
+
+    text = clk.read_text(encoding="utf-8")
+    if "esp32p4_clkrst_lock" not in text:
+        anchor = "struct p4_cc {\n"
+        init = "\tspin_lock_init(&cc->lock);\n"
+        member = "\tspinlock_t lock;\n"
+        for a in (anchor, init, member):
+            if text.count(a) != 1:
+                raise RuntimeError(f"clk-esp32p4-peripheral.c anchor not found: {a.strip()}")
+        text = text.replace(init, "").replace(member, "")
+        text = text.replace("&cc->lock", "&esp32p4_clkrst_lock")
+        text = text.replace(
+            anchor,
+            "/* corep4x: shared with esp32p4-dsi.c, which writes the same registers. */\n"
+            "extern spinlock_t esp32p4_clkrst_lock;\n"
+            "DEFINE_SPINLOCK(esp32p4_clkrst_lock);\n\n" + anchor, 1)
+        clk.write_text(text, encoding="utf-8")
+
+    text = dsi.read_text(encoding="utf-8")
+    if "esp32p4_clkrst_lock" not in text:
+        old = (
+            "static void dsi_update_bits(void __iomem *addr, u32 mask, u32 val)\n"
+            "{\n"
+            "\tu32 tmp = readl(addr);\n\n"
+            "\ttmp = (tmp & ~mask) | (val & mask);\n"
+            "\twritel(tmp, addr);\n"
+            "}\n"
+        )
+        if text.count(old) != 1:
+            raise RuntimeError("esp32p4-dsi.c anchor not found: dsi_update_bits")
+        text = text.replace(
+            old,
+            "/* corep4x: the clock driver's lock, for the HP_SYS_CLKRST registers. */\n"
+            "extern spinlock_t esp32p4_clkrst_lock;\n\n"
+            "static void dsi_update_bits(void __iomem *addr, u32 mask, u32 val)\n"
+            "{\n"
+            "\tunsigned long flags;\n"
+            "\tu32 tmp;\n\n"
+            "\tspin_lock_irqsave(&esp32p4_clkrst_lock, flags);\n"
+            "\ttmp = readl(addr);\n"
+            "\ttmp = (tmp & ~mask) | (val & mask);\n"
+            "\twritel(tmp, addr);\n"
+            "\tspin_unlock_irqrestore(&esp32p4_clkrst_lock, flags);\n"
+            "}\n", 1)
+        dsi.write_text(text, encoding="utf-8")
+
+
 def patch_corep4x_dsi_vpad(linux_dir: Path) -> None:
     """Scan COREP4X_LCD_V_PAD black lines after the 480 visible ones.
 
@@ -1521,7 +1635,9 @@ def main() -> int:
     patch_esp32p4fb(linux_dir)
     patch_esp32p4fb_user_mmap_flush(linux_dir)
     patch_esp32p4_mmu_lost_stores(linux_dir)
+    patch_esp32p4_flash_cache(linux_dir)
     patch_esp32p4_dsi(linux_dir)
+    patch_esp32p4_clkrst_lock(linux_dir)
     patch_corep4x_dsi_vpad(linux_dir)
     patch_esp32p4_rev3(linux_dir)
     patch_esp32p4_smp_rev3(linux_dir)

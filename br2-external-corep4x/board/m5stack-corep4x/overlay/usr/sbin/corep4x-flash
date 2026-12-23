@@ -1,0 +1,94 @@
+#!/bin/sh
+# Persistent /etc and /var/lib on the boot flash (MTD "config", JFFS2 on /flash).
+# usage: corep4x-flash [status|mount|reset|format]
+#
+# /flash/etc holds only the files that differ from the image (overlayfs upper
+# layer). inittab runs "mount" before OpenRC. If anything fails, the system
+# boots with the image's /etc, and /var/lib is in RAM.
+set -u
+
+DIR=/flash
+UP="${DIR}/etc"
+
+say() { echo "corep4x-flash: $*"; }
+die() { say "$*" >&2; exit 1; }
+mounted() { grep -q "^[^ ]* $1 $2 " /proc/mounts; }
+
+ram_var_lib() {
+	mkdir -p /dev/var-lib && cp -a /var/lib/. /dev/var-lib/ &&
+		mount --bind /dev/var-lib /var/lib
+}
+
+# In an area with foreign data JFFS2 logs thousands of lines, 30 ms each on the
+# console: keep them in dmesg only, or the boot takes minutes.
+mount_jffs2() {
+	local level ret
+
+	read -r level ret < /proc/sys/kernel/printk
+	echo 1 > /proc/sys/kernel/printk
+	mount -t jffs2 -o noatime mtd:config "${DIR}"
+	ret=$?
+	echo "${level}" > /proc/sys/kernel/printk
+	return "${ret}"
+}
+
+do_mount() {
+	if ! mounted "${DIR}" jffs2 && ! mount_jffs2; then
+		say "flash area unusable: using the image's /etc, /var/lib is in RAM"
+		ram_var_lib
+		return 1
+	fi
+	if [ -e "${DIR}/reset" ]; then
+		say "resetting /etc to the image"
+		rm -rf "${UP}" && rm -f "${DIR}/reset"
+	fi
+	# The work directory never holds anything worth keeping.
+	rm -rf "${DIR}/work"
+	mkdir -p "${UP}" "${DIR}/work"
+	if ! mounted /etc overlay; then
+		mount -t overlay -o "noatime,lowerdir=/etc,upperdir=${UP},workdir=${DIR}/work" \
+			overlay /etc || say "using the image's /etc"
+	fi
+	# Copy under another name first: a power cut must not leave half a copy.
+	if [ ! -d "${DIR}/var-lib" ]; then
+		rm -rf "${DIR}/var-lib.new"
+		cp -a /var/lib "${DIR}/var-lib.new" && mv "${DIR}/var-lib.new" "${DIR}/var-lib"
+	fi
+	if ! mounted /var/lib jffs2; then
+		mount --bind "${DIR}/var-lib" /var/lib || ram_var_lib
+	fi
+}
+
+case "${1:-status}" in
+status)
+	mounted "${DIR}" jffs2 || die "not mounted; /etc is the image's"
+	mounted /etc overlay || die "/etc is the image's"
+	df -k "${DIR}"
+	echo "Changed in /etc (character devices are deleted files):"
+	cd "${UP}" && find . ! -type d
+	[ ! -e "${DIR}/reset" ] || echo "/etc will be reset at the next boot"
+	;;
+mount)
+	do_mount
+	;;
+reset)
+	mounted "${DIR}" jffs2 || die "not mounted"
+	: > "${DIR}/reset" || die "cannot write"
+	echo "/etc returns to the image's version at the next boot. To cancel: rm ${DIR}/reset"
+	;;
+format)
+	# Only for an area that does not mount: erases everything in it.
+	mounted "${DIR}" jffs2 && die "in use; \"reset\" restores the image's /etc"
+	mtd=$(sed -n 's/^mtd\([0-9]*\): .*"config"$/\1/p' /proc/mtd)
+	[ -n "${mtd}" ] || die "no MTD partition \"config\""
+	size=$(cat "/sys/class/mtd/mtd${mtd}/size")
+	tr '\000' '\377' < /dev/zero |
+		dd of="/dev/mtdblock${mtd}" bs=64k count=$((size / 65536)) iflag=fullblock 2>/dev/null ||
+		die "erase failed"
+	sync
+	echo "Erased. Reboot to use it."
+	;;
+*)
+	die "usage: corep4x-flash [status|mount|reset|format]"
+	;;
+esac

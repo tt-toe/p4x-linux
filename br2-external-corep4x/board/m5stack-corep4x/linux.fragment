@@ -121,3 +121,18 @@ CONFIG_INPUT_MOUSEDEV_SCREEN_Y=480
 # RAM: 64 KiB pages make every table and buffer expensive on 32 MiB
 CONFIG_LOG_BUF_SHIFT=15
 CONFIG_INET_TABLE_PERTURB_ORDER=8
+
+# Writable last 4 MiB of the boot flash
+CONFIG_MTD_ESP32P4_FLASH=y
+
+# JFFS2 on it, with /etc as an overlay. No zlib: its deflate workspace takes
+# about 270 KB of RAM and the files are tiny.
+CONFIG_JFFS2_FS=y
+# CONFIG_JFFS2_FS_WRITEBUFFER is not set
+CONFIG_JFFS2_FS_XATTR=y
+# CONFIG_JFFS2_FS_POSIX_ACL is not set
+# CONFIG_JFFS2_FS_SECURITY is not set
+CONFIG_JFFS2_COMPRESSION_OPTIONS=y
+# CONFIG_JFFS2_ZLIB is not set
+CONFIG_JFFS2_RTIME=y
+CONFIG_OVERLAY_FS=y

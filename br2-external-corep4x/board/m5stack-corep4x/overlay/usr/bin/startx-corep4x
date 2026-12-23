@@ -21,6 +21,19 @@ for d in dev dev/pts proc sys; do
 		mount --bind "/${d}" "${SD}/${d}"
 	fi
 done
+# Same /data, /root and /home inside and outside the X session.
+if mountpoint -q /data 2>/dev/null; then
+	for d in data root home; do
+		mkdir -p "${SD}/${d}"
+		mountpoint -q "${SD}/${d}" || mount --bind "/${d}" "${SD}/${d}"
+	done
+fi
+# One set of accounts: the card's files point to the ones in the flash /etc.
+mkdir -p "${SD}/etc/flash"
+mountpoint -q "${SD}/etc/flash" || mount --bind /etc "${SD}/etc/flash"
+for f in passwd group shadow; do
+	[ "$(readlink "${SD}/etc/${f}")" = "flash/${f}" ] || ln -sf "flash/${f}" "${SD}/etc/${f}"
+done
 # The flash BusyBox is already in RAM and loads far faster than the card's copy.
 if ! mountpoint -q "${SD}/bin/busybox" 2>/dev/null; then
 	mount --bind /bin/busybox "${SD}/bin/busybox" || true
@@ -31,5 +44,8 @@ mkdir -p "${SD}/tmp"
 
 mkdir -p "${SD}/tmp/.X11-unix"
 chmod 1777 "${SD}/tmp" "${SD}/tmp/.X11-unix"
+
+[ ! -r /etc/conf.d/x11 ] || . /etc/conf.d/x11
+export X_USER="${X_USER:-user}"
 
 exec chroot "${SD}" /usr/bin/corep4x-x11-session "$@"

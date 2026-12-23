@@ -5,6 +5,7 @@ config BR2_PACKAGE_ST
 	select BR2_PACKAGE_XLIB_LIBXFT
 	select BR2_PACKAGE_FONTCONFIG
 	select BR2_PACKAGE_FREETYPE
+	select BR2_PACKAGE_XFONT_FONT_MISC_MISC
 	help
 	  st is a simple lightweight terminal emulator for X11 by suckless.org.
 	  Ideal for M5Stack CoreP4X 480x480 TinyX/Xfbdev + Faces Keyboard3.

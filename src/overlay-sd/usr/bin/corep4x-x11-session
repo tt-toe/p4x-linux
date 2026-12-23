@@ -43,6 +43,12 @@ while [ ! -S /tmp/.X11-unix/X0 ]; do
 done
 
 # Background + wait: the shell can only act on a stop request while waiting.
-sh /etc/X11/xinitrc &
+# Only the X server needs root. No shell is left between: su and sh exec.
+if [ -n "${X_USER:-}" ] && [ "${X_USER}" != root ] && id "${X_USER}" >/dev/null 2>&1; then
+	cd "$(eval echo "~${X_USER}")" 2>/dev/null || cd /
+	su "${X_USER}" -c 'exec sh /etc/X11/xinitrc' &
+else
+	sh /etc/X11/xinitrc &
+fi
 cpid=$!
 wait "${cpid}"

@@ -1,0 +1,86 @@
+#!/bin/sh
+# Create the /data partition (ext4) in the unallocated space of the microSD card.
+# usage: corep4x-data-setup [status|create]
+#
+# It starts at 1 GiB, so writing corep4x-microsd.img again does not reach it. That
+# only drops its entry from the partition table; "create" then puts the entry back
+# without formatting. Anything unexpected on the card stops the script.
+set -eu
+
+DISK=/dev/mmcblk0
+SYS=/sys/block/mmcblk0
+START=2097152			# sectors: 1 GiB
+LABEL=COREP4X_DATA
+MKFS=/mnt/sd/sbin/mke2fs
+
+die() { echo "corep4x-data-setup: $*" >&2; exit 1; }
+# hex OFFSET COUNT: bytes of the disk; OFFSET counts from sector $1
+hex() { dd if="${DISK}" bs=512 skip="$1" count=8 2>/dev/null | od -An -v -tx1 -j "$2" -N "$3" | tr -d ' \n'; }
+le32() { for s in 0 8 16 24; do printf "\\$(printf %03o $(($1 >> s & 255)))"; done; }
+is_data() {
+	[ "$(hex "${START}" 1080 2)" = 53ef ] &&
+		[ "$(hex "${START}" 1144 12)" = "$(printf %s "${LABEL}" | od -An -v -tx1 | tr -d ' \n')" ]
+}
+
+[ -b "${DISK}" ] || die "no microSD card"
+total=$(cat "${SYS}/size")
+size=$(((total - START) / 2048 * 2048))
+[ "${size}" -ge 131072 ] || die "card too small"
+[ "$(hex 0 510 2)" = 55aa ] || die "no MBR partition table"
+entry2=$(hex 0 462 16)
+zero=00000000000000000000000000000000
+
+case "${1:-status}" in
+status)
+	if [ -b "${DISK}p2" ]; then
+		echo "partition 2: start $(cat "${SYS}/mmcblk0p2/start"), $(($(cat "${SYS}/mmcblk0p2/size") / 2048)) MiB"
+	else
+		echo "no partition 2; \"create\" would use $((size / 2048)) MiB from 1 GiB"
+	fi
+	exit 0
+	;;
+create) ;;
+*) die "usage: corep4x-data-setup [status|create]" ;;
+esac
+
+[ "${entry2}" = "${zero}" ] || die "partition 2 already exists"
+[ "$(hex 0 478 16)" = "${zero}" ] && [ "$(hex 0 494 16)" = "${zero}" ] ||
+	die "partitions 3 or 4 exist"
+p1_end=$(($(cat "${SYS}/mmcblk0p1/start") + $(cat "${SYS}/mmcblk0p1/size")))
+[ "${p1_end}" -le "${START}" ] || die "partition 1 reaches past 1 GiB"
+
+if is_data; then
+	format=0
+	echo "Found an existing ${LABEL} file system: keeping it."
+else
+	n=$(dd if="${DISK}" bs=1M skip=1024 count=4 2>/dev/null | tr -d '\000\377' | wc -c)
+	[ "${n}" -eq 0 ] || die "the space at 1 GiB holds unknown data; not touching it"
+	# A symlink is BusyBox, which only knows ext2.
+	[ -x "${MKFS}" ] && [ ! -L "${MKFS}" ] || die "e2fsprogs ${MKFS} not found (update the card image)"
+	# The card must be unmounted to reload its table; /dev is in RAM.
+	cp "${MKFS}" /dev/mke2fs.tmp
+	format=1
+fi
+
+rc-service --ifstarted x11 stop
+rc-service --ifstarted data stop
+rc-service --ifstarted microsd stop
+trap 'rm -f /dev/mke2fs.tmp' EXIT
+! grep -q "^${DISK}" /proc/mounts || die "the card is still in use"
+
+# CHS fields are dummies, as in the card image; Linux reads the LBA fields.
+{ printf '\000\376\377\377\203\376\377\377'; le32 "${START}"; le32 "${size}"; } |
+	dd of="${DISK}" bs=1 seek=462 conv=notrunc 2>/dev/null
+sync
+partprobe "${DISK}"
+n=0
+while [ ! -b "${DISK}p2" ] && [ "${n}" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+[ "$(cat "${SYS}/mmcblk0p2/start")" = "${START}" ] || die "partition 2 did not appear; reboot"
+
+if [ "${format}" = 1 ]; then
+	# Few inodes and a small journal: made for a 32 MiB RAM board.
+	/dev/mke2fs.tmp -q -t ext4 -L "${LABEL}" -b 4096 -i 131072 -m 1 -J size=16 \
+		-O ^resize_inode -E lazy_itable_init=1,lazy_journal_init=1,nodiscard "${DISK}p2"
+fi
+sync
+echo "Done. Start the services again with: openrc x11"

@@ -160,6 +160,8 @@ with tempfile.TemporaryDirectory(dir=out) as td:
     fit[: len(header)] = header
     image_end = rootfs_off + len(rootfs)
     image_end += -image_end % 0x1000
+    if image_end > 0xC00000:  # the "config" MTD partition starts here
+        raise ValueError(f"image end 0x{image_end:x} reaches the config area at 0xc00000")
     flash = bytearray(b"\xff" * image_end)
     flash[0x2000 : 0x2000 + len(spl)] = spl
     for name, _, _, _, off, _, _ in devices:

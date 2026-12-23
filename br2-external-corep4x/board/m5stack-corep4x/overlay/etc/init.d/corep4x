@@ -21,6 +21,10 @@ start()
 		echo $((max_bl / 2)) > /sys/class/backlight/backlight/brightness 2>/dev/null || true
 	fi
 
+	# There is no udev: let the groups video and audio use their devices.
+	chgrp video /dev/fb0 /sys/class/backlight/backlight/brightness 2>/dev/null &&
+		chmod 0660 /dev/fb0 && chmod 0664 /sys/class/backlight/backlight/brightness
+
 	# Audio defaults: ES8311 DAC resets to 0 (-95.5 dB, inaudible).
 	# DAC -6 dB (179 of 255, 0.5 dB steps, 191 = 0 dB); ES7210 MIC1/MIC2
 	# PGA 30 dB (10). Override later with amixer -c0 cset name=...
@@ -28,6 +32,7 @@ start()
 	while [ ! -e /dev/snd/controlC0 ] && [ $n -lt 5 ]; do
 		sleep 1; n=$((n + 1))
 	done
+	chgrp audio /dev/snd/* 2>/dev/null && chmod 0660 /dev/snd/*
 	if [ -e /dev/snd/controlC0 ] && command -v amixer >/dev/null; then
 		amixer -q -c0 cset name='DAC Playback Volume' 179 2>/dev/null || true
 		amixer -q -c0 cset name='ADC MIC1 Capture Volume' 10 2>/dev/null || true

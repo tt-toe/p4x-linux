@@ -20,9 +20,10 @@ fi
 mkdir -p "${target_dir}/mnt/sd"
 
 chmod 0755 "${target_dir}/usr/bin/startx-corep4x"
+chmod 0755 "${target_dir}/usr/sbin/corep4x-data-setup" "${target_dir}/usr/sbin/corep4x-flash"
 
-# OpenRC replaces the BusyBox rcS/rcK scripts (docs/08). The root is read-only,
-# so the runlevels are fixed here. "x11" is stacked on "default".
+# OpenRC replaces the BusyBox rcS/rcK scripts (docs/08). These are the
+# defaults; rc-update on the board stores changes on the flash. "x11" is stacked on "default".
 rm -f "${target_dir}"/etc/init.d/S[0-9][0-9]* "${target_dir}/etc/init.d/rcS" \
 	"${target_dir}/etc/init.d/rcK"
 rm -rf "${target_dir}/etc/runlevels"
@@ -41,7 +42,8 @@ runlevel() {
 }
 runlevel sysinit
 runlevel boot hostname corep4x
-runlevel default syslogd microsd
+runlevel default syslogd microsd data
+mkdir -p "${target_dir}/data" "${target_dir}/flash" "${target_dir}/home"
 runlevel x11 x11
 runlevel shutdown killprocs
 ln -s ../default "${target_dir}/etc/runlevels/x11/default"

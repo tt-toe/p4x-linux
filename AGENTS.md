@@ -75,7 +75,7 @@ changing a subsystem, and keep it in sync with the code.
 ```sh
 make sync          # src/ -> br2-external-corep4x/
 make check-sync    # verify they match
-make test          # Faces Keyboard3 host unit tests (HZ = 100/250/1000)
+make test          # host unit tests: Faces Keyboard3 (HZ = 100/250/1000), Japanese input
 make -C src bootstrap
 make image         # src/out-corep4x/images/p4-corep4x_full_flash.bin
 ```

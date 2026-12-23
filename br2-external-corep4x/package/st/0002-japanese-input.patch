@@ -1,0 +1,236 @@
+From: TTT <ttt@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Japanese input
+
+skk.c and skk.h are copied into the tree by st.mk. Ctrl-Space or Ctrl-J turns the
+input on; the text being converted is drawn over the cursor row. Characters that
+the terminal font lacks may come from a bitmap font.
+---
+diff -u -r a/Makefile b/Makefile
+--- a/Makefile	2026-12-23 15:44:37.469213109 +0900
++++ b/Makefile	2026-12-23 15:44:37.482459587 +0900
+@@ -4,7 +4,7 @@
+ 
+ include config.mk
+ 
+-SRC = st.c x.c
++SRC = st.c x.c skk.c
+ OBJ = $(SRC:.c=.o)
+ 
+ all: st
+@@ -16,7 +16,8 @@
+ 	$(CC) $(STCFLAGS) -c $<
+ 
+ st.o: config.h st.h win.h
+-x.o: arg.h config.h st.h win.h
++x.o: arg.h config.h st.h win.h skk.h
++skk.o: skk.h
+ 
+ $(OBJ): config.h config.mk
+ 
+diff -u -r a/st.c b/st.c
+--- a/st.c	2026-12-23 15:44:37.469077982 +0900
++++ b/st.c	2026-12-23 15:45:08.172277683 +0900
+@@ -208,7 +208,6 @@
+ static void selscroll(int, int);
+ static void selsnap(int *, int *, int);
+ 
+-static size_t utf8decode(const char *, Rune *, size_t);
+ static Rune utf8decodebyte(char, size_t *);
+ static char utf8encodebyte(Rune, size_t);
+ static size_t utf8validate(Rune *, size_t);
+@@ -2644,7 +2643,8 @@
+ void
+ draw(void)
+ {
+-	int cx = term.c.x, ocx = term.ocx, ocy = term.ocy;
++	static int preedited;
++	int cx = term.c.x, ocx = term.ocx, ocy = term.ocy, preedit;
+ 
+ 	if (!xstartdraw())
+ 		return;
+@@ -2657,8 +2657,17 @@
+ 	if (term.line[term.c.y][cx].mode & ATTR_WDUMMY)
+ 		cx--;
+ 
++	/* The preedit text covers cells of the cursor row: draw them again. */
++	preedit = xpreedit();
++	if (preedit || preedited)
++		term.dirty[term.ocy] = term.dirty[term.c.y] = 1;
++	preedited = preedit;
++
+ 	drawregion(0, 0, term.col, term.row);
+-	xdrawcursor(cx, term.c.y, term.line[term.c.y][cx],
++	if (preedit)
++		xdrawpreedit(cx, term.c.y, term.col);
++	else
++		xdrawcursor(cx, term.c.y, term.line[term.c.y][cx],
+ 			term.ocx, term.ocy, term.line[term.ocy][term.ocx]);
+ 	term.ocx = cx;
+ 	term.ocy = term.c.y;
+diff -u -r a/st.h b/st.h
+--- a/st.h	2026-12-23 15:44:37.469174736 +0900
++++ b/st.h	2026-12-23 15:45:08.172356265 +0900
+@@ -105,6 +105,7 @@
+ int selected(int, int);
+ char *getsel(void);
+ 
++size_t utf8decode(const char *, Rune *, size_t);
+ size_t utf8encode(Rune, char *);
+ 
+ void *xmalloc(size_t);
+diff -u -r a/win.h b/win.h
+--- a/win.h	2026-12-23 15:44:37.469193859 +0900
++++ b/win.h	2026-12-23 15:44:37.482511562 +0900
+@@ -28,6 +28,8 @@
+ void xdrawcursor(int, int, Glyph, int, int, Glyph);
+ void xdrawline(Line, int, int, int);
+ void xfinishdraw(void);
++int xpreedit(void);
++void xdrawpreedit(int, int, int);
+ void xloadcols(void);
+ int xsetcolorname(int, const char *);
+ int xgetcolor(int, unsigned char *, unsigned char *, unsigned char *);
+diff -u -r a/x.c b/x.c
+--- a/x.c	2026-12-23 15:44:37.469137723 +0900
++++ b/x.c	2026-12-23 16:06:08.051614370 +0900
+@@ -8,6 +8,7 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include <libgen.h>
++#include <wchar.h>
+ #include <X11/Xatom.h>
+ #include <X11/Xlib.h>
+ #include <X11/cursorfont.h>
+@@ -19,6 +20,7 @@
+ #include "arg.h"
+ #include "st.h"
+ #include "win.h"
++#include "skk.h"
+ 
+ /* types used in config.h */
+ typedef struct {
+@@ -1333,7 +1335,8 @@
+ 			FcCharSetAddChar(fccharset, rune);
+ 			FcPatternAddCharSet(fcpattern, FC_CHARSET,
+ 					fccharset);
+-			FcPatternAddBool(fcpattern, FC_SCALABLE, 1);
++			/* FC_SCALABLE would outrank the characters: the
++			 * kanji font is a bitmap font. */
+ 
+ 			FcConfigSubstitute(0, fcpattern,
+ 					FcMatchPattern);
+@@ -1573,7 +1576,10 @@
+ 			g.bg = defaultrcs;
+ 		} else {
+ 			g.fg = defaultbg;
+-			g.bg = defaultcs;
++			/* Japanese input: green = hiragana, yellow = katakana, cyan = wide */
++			g.bg = skk_mode() == SKK_HIRAGANA ? 2 :
++				skk_mode() == SKK_KATAKANA ? 3 :
++				skk_mode() == SKK_WIDE ? 6 : defaultcs;
+ 		}
+ 		drawcol = dc.col[g.bg];
+ 	}
+@@ -1625,6 +1631,47 @@
+ 	}
+ }
+ 
++int
++xpreedit(void)
++{
++	return !IS_SET(MODE_HIDE) && skk_preedit() != NULL;
++}
++
++/* Draw the Japanese input text over the cursor row, shifted left if it does not fit. */
++void
++xdrawpreedit(int cx, int cy, int cols)
++{
++	const char *s = skk_preedit();
++	Line line = xmalloc(cols * sizeof(Glyph));
++	Rune u;
++	size_t n, len = strlen(s), i;
++	int w, width = 0, skip, x;
++
++	for (i = 0; i < len && (n = utf8decode(s + i, &u, len - i)); i += n)
++		width += MAX(wcwidth(u), 0);
++	skip = MAX(width - cols, 0);
++	x = width > cols - cx ? MAX(cols - width, 0) : cx;
++	cx = x;
++
++	for (i = 0; i < len && (n = utf8decode(s + i, &u, len - i)); i += n) {
++		w = MAX(wcwidth(u), 0);
++		if (skip > 0) {
++			skip -= w;
++			continue;
++		}
++		if (w == 0 || x + w > cols)
++			continue;
++		line[x] = (Glyph){ u, ATTR_UNDERLINE | (w == 2 ? ATTR_WIDE : 0),
++			defaultfg, defaultbg };
++		if (w == 2)
++			line[x + 1] = (Glyph){ 0, ATTR_WDUMMY, defaultfg, defaultbg };
++		x += w;
++	}
++	if (x > cx)
++		xdrawline(line, cx, cy, x);
++	free(line);
++}
++
+ void
+ xsetenv(void)
+ {
+@@ -1860,6 +1907,33 @@
+ 	return NULL;
+ }
+ 
++static int
++skkpress(KeySym ksym, uint state, const char *buf, int len)
++{
++	const char *text;
++	int key, used;
++
++	if (IsModifierKey(ksym))
++		return 0;
++	if (ksym == XK_space && state & ControlMask)
++		key = SKK_KEY_TOGGLE;
++	else if (state & Mod1Mask)
++		key = SKK_KEY_OTHER;
++	else if (ksym == XK_BackSpace)
++		key = '\b';
++	else if (ksym == XK_Return || ksym == XK_KP_Enter)
++		key = '\r';
++	else if (len == 1 && (uchar)buf[0] < 0177)
++		key = buf[0];
++	else
++		key = SKK_KEY_OTHER;
++
++	used = skk_key(key, &text);
++	if (*text)
++		ttywrite(text, strlen(text), 1);
++	return used;
++}
++
+ void
+ kpress(XEvent *ev)
+ {
+@@ -1889,13 +1963,17 @@
+ 		}
+ 	}
+ 
+-	/* 2. custom keys from config.h */
++	/* 2. Japanese input */
++	if (skkpress(ksym, e->state, buf, len))
++		return;
++
++	/* 3. custom keys from config.h */
+ 	if ((customkey = kmap(ksym, e->state))) {
+ 		ttywrite(customkey, strlen(customkey), 1);
+ 		return;
+ 	}
+ 
+-	/* 3. composed string from input method */
++	/* 4. composed string from input method */
+ 	if (len == 0)
+ 		return;
+ 	if (len == 1 && e->state & Mod1Mask) {
