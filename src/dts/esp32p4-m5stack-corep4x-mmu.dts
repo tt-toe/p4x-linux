@@ -44,7 +44,7 @@
 		 * CSRs and the v3 HP SRAM layout. Overrides 103 from esp32p4-16m.dtsi.
 		 */
 		espressif,chip-revision = <300>;
-		bootargs = "console=tty0 console=ttyGS0,115200n8 loglevel=7 consoleblank=0 fbcon=font:VGA8x16 root=/dev/mtdblock0 rootfstype=squashfs ro init=/sbin/init";
+		bootargs = "console=tty0 console=ttyGS0,115200n8 loglevel=7 consoleblank=0 fbcon=font:VGA8x16 root=/dev/mtdblock0 rootfstype=squashfs ro init=/sbin/init thash_entries=1024";
 
 		corep4x_fb: framebuffer@49000000 {
 			/*
@@ -247,7 +247,11 @@
 		post-power-on-delay-ms = <1500>;
 	};
 
-	/* microSD slot over fast MMIO bit-bang SPI */
+	/*
+	 * microSD over bit-bang SPI, about 0.1 MB/s. Off: &sdmmc drives the slot.
+	 * Enable it (and disable &sdmmc's microSD use) only to free SDMMC slot 1
+	 * for a Stamp-AddOn C6 (docs/06).
+	 */
 	spi_sd: spi-fastbb {
 		compatible = "espressif,esp32p4-fastbb-spi";
 		reg = <0x500e0000 0x200>;
@@ -263,7 +267,7 @@
 		fastbb-miso-gpios = <&p4_pinctrl 8 GPIO_ACTIVE_HIGH>;
 		fastbb-cs-gpios = <&p4_pinctrl 50 GPIO_ACTIVE_HIGH>;
 		vmmc-supply = <&vcc_l3b>;
-		status = "okay";
+		status = "disabled";
 
 		mmc@0 {
 			compatible = "mmc-spi-slot";
@@ -330,6 +334,10 @@
 
 		pins_sdmmc1: sdmmc1-pins {
 			function = "corep4x-sdmmc1";
+		};
+
+		pins_sd1bit: sd1bit-pins {
+			function = "corep4x-sd1bit";
 		};
 	};
 
@@ -546,7 +554,10 @@
 		status = "okay";
 	};
 
-	/* Optional Stamp-AddOn C6 For P4 (SDIO Slot 1; enable when installed) */
+	/*
+	 * microSD: SDMMC slot 1 through the GPIO matrix. Only DAT0 is wired besides
+	 * CLK/CMD/DAT3, so the bus is 1 bit wide.
+	 */
 	sdmmc: mmc@50083000 {
 		compatible = "espressif,esp32p4-dw-mshc";
 		reg = <0x50083000 0x1000>;
@@ -557,24 +568,18 @@
 		clock-names = "biu", "ciu";
 		assigned-clocks = <&periphclk ESP32P4_CLK_SDMMC>;
 		assigned-clock-rates = <40000000>;
-		pinctrl-0 = <&pins_sdmmc1>;
+		pinctrl-0 = <&pins_sd1bit>;
 		pinctrl-names = "default";
-		espressif,num-slots = <2>;
-		#address-cells = <1>;
-		#size-cells = <0>;
-		status = "disabled";
-
-		c6_slot: slot@1 {
-			reg = <1>;
-			mmc-pwrseq = <&c6_pwrseq>;
-			bus-width = <4>;
-			max-frequency = <20000000>;
-			no-1-8-v;
-			non-removable;
-			cap-sdio-irq;
-			no-mmc;
-			no-sd;
-		};
+		espressif,slot-id = <1>;
+		vmmc-supply = <&vcc_l3b>;
+		cd-gpios = <&m5ioe1 12 GPIO_ACTIVE_LOW>; /* PYG13: PYB_SD_DEC */
+		bus-width = <1>;
+		max-frequency = <20000000>;
+		no-1-8-v;
+		disable-wp;
+		no-mmc;
+		no-sdio;
+		status = "okay";
 	};
 };
 

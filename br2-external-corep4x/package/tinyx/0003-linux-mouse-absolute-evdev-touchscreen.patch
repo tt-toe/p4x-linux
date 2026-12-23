@@ -1,0 +1,140 @@
+From: TTT <ttt@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] linux/mouse: absolute evdev touchscreen
+
+"-mouse /dev/input/eventN" reads ABS_X/ABS_Y/BTN_TOUCH and moves the pointer
+to the touched position with button 1 held. Other -mouse devices keep the
+existing serial/PS/2 protocol code, so /dev/input/mice can be used as well.
+---
+--- a/kdrive/linux/mouse.c	2026-12-23 08:07:55.566100793 +0900
++++ b/kdrive/linux/mouse.c	2026-12-23 08:07:55.584091298 +0900
+@@ -26,6 +26,9 @@
+ #endif
+ #include <errno.h>
+ #include <termios.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <linux/input.h>
+ #include <X11/X.h>
+ #include <X11/Xproto.h>
+ #include <X11/Xpoll.h>
+@@ -865,6 +868,104 @@
+ 
+ static int MouseInputType;
+ 
++/*
++ * Absolute pointer (touchscreen) on /dev/input/eventN. The node is grabbed so
++ * that mousedev does not also report the touches as relative motion through
++ * /dev/input/mice.
++ */
++typedef struct _evtouch {
++	int x, y;
++	int min_x, max_x, min_y, max_y;
++	Bool down;
++} EvTouch;
++
++/*
++ * The kernel's layout of struct input_event: two longs, never the 64-bit
++ * time_t of a 32-bit libc.
++ */
++typedef struct _evrecord {
++	unsigned long sec, usec;
++	unsigned short type, code;
++	int value;
++} EvRecord;
++
++static Bool EvTouchIsEvdev(const char *name)
++{
++	return name && !strncmp(name, "/dev/input/event", 16);
++}
++
++static int EvTouchScale(int v, int min, int max, int size)
++{
++	if (v < min)
++		v = min;
++	if (v > max)
++		v = max;
++	return (long)(v - min) * (size - 1) / (max - min);
++}
++
++static void EvTouchRead(int fd, void *closure)
++{
++	KdMouseInfo *mi = closure;
++	EvTouch *et = mi->driver;
++	EvRecord ev[32];
++	int n, i;
++
++	n = read(fd, ev, sizeof(ev));
++	if (n <= 0)
++		return;
++	n /= sizeof(ev[0]);
++	for (i = 0; i < n; i++) {
++		if (ev[i].type == EV_ABS && ev[i].code == ABS_X)
++			et->x = ev[i].value;
++		else if (ev[i].type == EV_ABS && ev[i].code == ABS_Y)
++			et->y = ev[i].value;
++		else if (ev[i].type == EV_KEY && ev[i].code == BTN_TOUCH)
++			et->down = ev[i].value != 0;
++		else if (ev[i].type == EV_SYN && ev[i].code == SYN_REPORT)
++			KdEnqueueMouseEvent(mi, et->down ? KD_BUTTON_1 : 0,
++				EvTouchScale(et->x, et->min_x, et->max_x,
++					     screenInfo.screens[0]->width),
++				EvTouchScale(et->y, et->min_y, et->max_y,
++					     screenInfo.screens[0]->height));
++	}
++}
++
++static Bool EvTouchInit(KdMouseInfo * mi, int fd)
++{
++	struct input_absinfo ax, ay;
++	EvTouch *et;
++
++	if (ioctl(fd, EVIOCGABS(ABS_X), &ax) < 0 ||
++	    ioctl(fd, EVIOCGABS(ABS_Y), &ay) < 0 ||
++	    ax.maximum <= ax.minimum || ay.maximum <= ay.minimum) {
++		ErrorF("%s: no absolute X/Y axes\n", mi->name);
++		return FALSE;
++	}
++	et = calloc(1, sizeof(EvTouch));
++	if (!et)
++		return FALSE;
++	et->min_x = ax.minimum;
++	et->max_x = ax.maximum;
++	et->x = ax.value;
++	et->min_y = ay.minimum;
++	et->max_y = ay.maximum;
++	et->y = ay.value;
++	if (ioctl(fd, EVIOCGRAB, 1) < 0)
++		ErrorF("%s: grab failed, touches also move /dev/input/mice\n",
++		       mi->name);
++	/* Waiting for a middle-button chord would only delay every tap. */
++	mi->emulateMiddleButton = FALSE;
++	mi->driver = et;
++	mi->inputType = MouseInputType;
++	if (!KdRegisterFd(MouseInputType, fd, EvTouchRead, (void *)mi)) {
++		mi->driver = 0;
++		mi->inputType = 0;
++		free(et);
++		return FALSE;
++	}
++	return TRUE;
++}
++
+ const char * const kdefaultMouse[] = {
+ 	"/dev/mouse",
+ 	"/dev/psaux",
+@@ -902,6 +1003,14 @@
+ 		} else
+ 			fd = open(mi->name, 2);
+ 
++		if (fd >= 0 && EvTouchIsEvdev(mi->name)) {
++			if (EvTouchInit(mi, fd))
++				n++;
++			else
++				close(fd);
++			continue;
++		}
++
+ 		if (fd >= 0) {
+ 			km = malloc(sizeof(Kmouse));
+ 			if (km) {

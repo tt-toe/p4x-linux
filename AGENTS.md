@@ -88,4 +88,5 @@ make image         # src/out-corep4x/images/p4-corep4x_full_flash.bin
 - [`docs/04-display-and-touch.md`](./docs/04-display-and-touch.md): ST7102 MIPI-DSI framebuffer, CST3530
 - [`docs/05-faces3-keyboard-driver.md`](./docs/05-faces3-keyboard-driver.md): Faces Keyboard3 protocol, layers, tests
 - [`docs/06-peripherals.md`](./docs/06-peripherals.md): microSD, RTC, Ethernet, USB host, audio, IMU, optional Wi-Fi
-- [`docs/07-x11-tinyx-and-microsd.md`](./docs/07-x11-tinyx-and-microsd.md): X11 microSD image
+- [`docs/07-x11-tinyx-and-microsd.md`](./docs/07-x11-tinyx-and-microsd.md): X11 microSD image, speed
+- [`docs/08-openrc-and-packages.md`](./docs/08-openrc-and-packages.md): OpenRC runlevels, package installation study

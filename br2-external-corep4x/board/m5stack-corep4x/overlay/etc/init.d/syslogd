@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="System log daemon"
+command="/sbin/syslogd"
+# /var/log is read-only; without -O every message goes to the console.
+command_args="-n -O /run/messages"
+command_background=true
+pidfile="/run/syslogd.pid"

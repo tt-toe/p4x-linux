@@ -73,6 +73,7 @@ DW-GDMA and the DSI bridge read the PSRAM framebuffer non-coherently.
 | IRQ | GPIO1 (LPG1), active-low falling edge; polling fallback via `input_setup_polling()` |
 | Reset | M5IOE1 `PYG8`, active-low: 10 ms low -> 50 ms high at probe |
 | Reports | MT type B (up to 5 points), `ABS_MT_POSITION_X/Y` 0..479, `BTN_TOUCH`, `ABS_X/Y` |
+| X11 | absolute pointer, `BTN_TOUCH` = button 1; Xfbdev grabs the event node ([07](./07-x11-tinyx-and-microsd.md) §3) |
 
 ## 5. Boot logo
 

@@ -1,0 +1,16 @@
+config BR2_PACKAGE_OPENRC_STATIC
+	bool "openrc-static"
+	depends on BR2_USE_MMU # fork()
+	depends on BR2_PACKAGE_BUSYBOX # PID 1, sh, mount
+	select BR2_PACKAGE_LIBCAP
+	help
+	  OpenRC as a service manager below BusyBox init, linked
+	  statically. The ESP32-P4 kernel only loads 64 KiB-aligned
+	  static-pie programs, and Buildroot's own openrc package
+	  requires shared libraries. Without shared libraries OpenRC
+	  has no plugins; everything else works.
+
+	  Only the tools and scripts CoreP4X uses are installed; the
+	  board provides its own services and runlevels.
+
+	  https://github.com/OpenRC/openrc

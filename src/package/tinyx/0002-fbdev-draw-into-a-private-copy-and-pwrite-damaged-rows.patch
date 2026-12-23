@@ -1,0 +1,111 @@
+From 48df91ae363caa591b4046d787ee604b976afe13 Mon Sep 17 00:00:00 2001
+From: TTT <ttt@localhost>
+Date: Sun, 20 Dec 2026 00:00:00 +0000
+Subject: [PATCH] fbdev: draw into a private copy and pwrite() damaged rows
+
+The ESP32-P4 caches are tagged by virtual address, so pixels written
+through an mmap of /dev/fb0 sit in cache lines that the display DMA never
+sees and the panel shows stripes. Keep a private framebuffer, always use
+the shadow update, and push the damaged rows with pwrite(); the kernel
+fb driver writes its own mapping back to memory.
+---
+ kdrive/fbdev/fbdev.c | 55 +++++++++++++++++++++++++++++++-------------
+ 1 file changed, 39 insertions(+), 16 deletions(-)
+
+diff --git a/kdrive/fbdev/fbdev.c b/kdrive/fbdev/fbdev.c
+index ae89381..6a9200a 100644
+--- a/kdrive/fbdev/fbdev.c
++++ b/kdrive/fbdev/fbdev.c
+@@ -63,18 +63,20 @@ static Bool fbdevInitialize(KdCardInfo * card, FbdevPriv * priv)
+ 		return FALSE;
+ 	}
+ 
+-	priv->fb_base = (char *) mmap((caddr_t) NULL,
+-				     priv->fix.smem_len,
+-				     PROT_READ | PROT_WRITE,
+-				     MAP_SHARED, priv->fd, 0);
+-
+-	if (priv->fb_base == (char *) -1) {
+-		perror("ERROR: mmap framebuffer fails!");
++	/*
++	 * Do not mmap /dev/fb0. On SoCs whose caches are tagged by virtual
++	 * address (ESP32-P4), pixels written through a user mapping stay in
++	 * cache lines the scanout DMA never sees. Draw into a private copy and
++	 * push the damaged rows with pwrite(), which the kernel writes back.
++	 */
++	(void) off;
++	priv->fb_base = calloc(1, priv->fix.smem_len);
++	if (!priv->fb_base) {
++		perror("ERROR: framebuffer copy allocation fails!");
+ 		close(priv->fd);
+ 		return FALSE;
+ 	}
+-	off = (unsigned long) priv->fix.smem_start % (unsigned long) getpagesize();
+-	priv->fb = priv->fb_base + off;
++	priv->fb = priv->fb_base;
+ 	return TRUE;
+ }
+ 
+@@ -298,6 +300,28 @@ Bool fbdevScreenInit(KdScreenInfo * screen)
+ 	return TRUE;
+ }
+ 
++static ShadowUpdateProc fbdevShadowUpdate;
++
++/* Copy the damage into the private framebuffer, then pwrite those rows. */
++static void fbdevUpdatePwrite(ScreenPtr pScreen, shadowBufPtr pBuf)
++{
++	KdScreenPriv(pScreen);
++	FbdevPriv *priv = pScreenPriv->card->driver;
++	RegionPtr damage = shadowDamage(pBuf);
++	BoxPtr ext = REGION_EXTENTS(damage);
++	int y1 = ext->y1, y2 = ext->y2;
++	size_t stride = priv->fix.line_length;
++
++	(*fbdevShadowUpdate) (pScreen, pBuf);
++	if (y1 < 0)
++		y1 = 0;
++	if (y2 > (int) priv->var.yres)
++		y2 = priv->var.yres;
++	if (y2 > y1)
++		(void) pwrite(priv->fd, priv->fb + y1 * stride,
++			      (y2 - y1) * stride, y1 * stride);
++}
++
+ static void *fbdevWindowLinear(ScreenPtr pScreen,
+ 			CARD32 row,
+ 			CARD32 offset, int mode, CARD32 * size, void *closure)
+@@ -317,11 +341,8 @@ static Bool fbdevMapFramebuffer(KdScreenInfo * screen)
+ 	KdMouseMatrix m;
+ 	FbdevPriv *priv = screen->card->driver;
+ 
+-	if (scrpriv->randr != RR_Rotate_0 ||
+-		priv->fix.type != FB_TYPE_PACKED_PIXELS)
+-		scrpriv->shadow = TRUE;
+-	else
+-		scrpriv->shadow = FALSE;
++	/* Always shadow: the shadow update is where rows reach /dev/fb0. */
++	scrpriv->shadow = TRUE;
+ 
+ 	KdComputeMouseMatrix(&m, scrpriv->randr, screen->width, screen->height);
+ 
+@@ -425,7 +446,9 @@ static Bool fbdevSetShadow(ScreenPtr pScreen)
+ 			update = shadowUpdateRotatePacked;
+ 	else
+ 		update = shadowUpdatePacked;
+-	return KdShadowSet(pScreen, scrpriv->randr, update, window);
++	/* Rotated updates may touch any row; RR_Rotate_0 is the CoreP4X case. */
++	fbdevShadowUpdate = update;
++	return KdShadowSet(pScreen, scrpriv->randr, fbdevUpdatePwrite, window);
+ }
+ 
+ static Bool fbdevRandRGetInfo(ScreenPtr pScreen, Rotation * rotations)
+@@ -710,7 +733,7 @@ void fbdevCardFini(KdCardInfo * card)
+ {
+ 	FbdevPriv *priv = card->driver;
+ 
+-	munmap(priv->fb_base, priv->fix.smem_len);
++	free(priv->fb_base);
+ 	close(priv->fd);
+ 	free(priv);
+ }

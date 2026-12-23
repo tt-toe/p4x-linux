@@ -18,7 +18,7 @@ Linux 6.18 (xipImage, XIP from flash 0x200000), 32 MiB PSRAM at 0x48000000
   |-- rootfs  SquashFS, 64 KiB blocks (flash: next 64 KiB after the kernel), musl static-pie BusyBox
   |-- console USB Serial/JTAG (ttyGS0) + LCD fbcon (tty1)
   `-- board drivers: M5IOE1, M5PM1, ST7102 DSI fb, Faces Keyboard3, CST3530,
-      fastbb SPI microSD, RX8130CE, IP101GRI EMAC, DWC2 USB host, I2S + ES8311/ES7210
+      SDMMC microSD, RX8130CE, IP101GRI EMAC, DWC2 USB host, I2S + ES8311/ES7210
 ```
 
 ## 2. ESP32-P4 rev3.x support
@@ -62,6 +62,11 @@ The kernel selects rev3 behavior from DT `/chosen/espressif,chip-revision = <300
 - `board/espressif/esp32p4/boot-lcd.c`: ST7102 bring-up and "CoreP4X Linux" logo from
   `board_late_init()`, see [04](./04-display-and-touch.md) §5.1. `corep4x-io.c` holds the
   bit-banged I2C0 and M5IOE1 helpers shared by both.
+- `spl_nor.c` runs the cache's flash port at 80 MHz DIO (SPLL / 6). The kernel executes in
+  place, so this sets the speed of everything: with the ROM's clock a 4 MiB read took
+  1.89 s instead of 0.44 s and an X11 round trip 64 ms instead of 5 ms.
+- If `build-p4-boot.sh` stops at a missing file under another checkout path, `build-dev`
+  is stale: build with `OUT=<new empty directory>`.
 - The SPL/U-Boot console goes to UART0 and is mirrored to USB Serial/JTAG
   (CoreP4X USB-C, `/dev/ttyACM0` on the host).
 - `post-image.sh` packs with `board/m5stack-corep4x/pack-fit.py --sram-base 0x4ff40000`.
@@ -75,6 +80,8 @@ raise if an anchor is missing.
 | Function | Purpose |
 |---|---|
 | `patch_pinctrl()` | CoreP4X pin groups (I2C0/1, EMAC, I2S0, SDMMC1) |
+| `patch_pinctrl_sd1bit()` | pin group for microSD on SDMMC slot 1 |
+| `patch_esp32p4_mmu_lost_stores()` | reading `/proc/PID/cmdline` (`ps`, `pidof`) dropped stores of a process running on the other hart; revoke its writable alias before cache maintenance, and do not invalidate live vmalloc pages |
 | `patch_esp32p4fb()` | framebuffer mmap + periodic dcache write-back |
 | `patch_esp32p4_rev3()` | rev3 cache/irqchip selection, USB Serial/JTAG boot console (`p4usj`) |
 | `patch_esp32p4_smp_rev3()` | CPU1 release: set `HP_SYS_CLKRST_CPU_WAITI_CTRL0` (`0x500E60F4`) bits 0/1, hold CORE1 in reset, invalidate CPU1 ICache via ROM `Cache_Invalidate_All(BIT(1))`; build with `-march=..._zcb_zcmt` (no Zcmp: P4 hardware erratum) |

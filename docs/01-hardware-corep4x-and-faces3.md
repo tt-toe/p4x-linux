@@ -30,9 +30,9 @@ documentation, the CoreP4X schematic (`CoreP4X_SCH_20261112`),
 | Audio | ES8388 + ES7210 | ES8311 `0x18` + ES7210 `0x40` + AW8737A |
 | RTC | RX8130CE `0x32` | RX8130CE `0x32` (mainline `rtc-rx8010`) |
 | IMU | BMI270 | LSM6DS3TR-C `0x6A` (mainline `st_lsm6dsx`) |
-| microSD | SPI (`spi-esp32p4-fastbb`) | SPI, same driver |
+| microSD | SPI (`spi-esp32p4-fastbb`) | SDMMC slot 1, 1-bit (`dw_mmc`) |
 | Ethernet | none | IP101GRI RMII |
-| Wi-Fi | on-board ESP32-C6 SDIO | optional Stamp-AddOn C6 (SDIO slot 1), disabled by default |
+| Wi-Fi | on-board ESP32-C6 SDIO | optional Stamp-AddOn C6; needs SDIO slot 1, which microSD uses |
 
 ## 3. I2C
 
@@ -116,7 +116,7 @@ driver supports both a DT `interrupts` property and polling.
 - USB-C host (FS): D- = GPIO24, D+ = GPIO25, VBUS = M5IOE1 `PYG4`
 - USB-A host (HS, DWC2 + UTMI PHY): VBUS = M5IOE1 `PYG2`
 - Ethernet (IP101GRI RMII): REF_CLK G32, TXEN G33, TXD0 G41, TXD1 G35, CRS_DV G28, RXD0 G29, RXD1 G30, MDC G31, MDIO G36, RESET G52; rail M5IOE1 `PYG12`
-- microSD (SPI): CS G50, MOSI G7, MISO G8, CLK G10, CD M5IOE1 `PYG13`; rail M5IOE1 `PYG12`
+- microSD (SDMMC slot 1, 1-bit): DAT3 G50, CMD G7, DAT0 G8, CLK G10 (DAT1/DAT2 not wired), CD M5IOE1 `PYG13`; rail M5IOE1 `PYG12`
 - I2S0 audio: MCLK G2, BCLK G6, LRCK G4, **G3 (`LPG3_DSIN`) = P4 data out -> ES8311 DSDIN**, **G5 (`LPG5_DOUT`) = ES7210 SDOUT1 -> P4 data in**. ES8311 ASDOUT is not connected (R49 not fitted).
 - ES7210 inputs: MIC1 = on-board MEMS mic (U8), MIC2 = MIC2_P/N, MIC3 = speaker AEC loopback, MIC4 unused
 - IR: TX G49, RX G13

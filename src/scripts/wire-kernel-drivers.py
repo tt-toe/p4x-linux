@@ -167,6 +167,33 @@ def patch_pinctrl(linux_dir: Path) -> None:
     p.write_text(text, encoding="utf-8")
 
 
+def patch_pinctrl_sd1bit(linux_dir: Path) -> None:
+    """microSD on SDMMC slot 1, 1-bit: CLK, CMD, DAT0, DAT3 (pull-up only)."""
+    p = linux_dir / "drivers" / "pinctrl" / "pinctrl-esp32p4-peripheral.c"
+    if not p.is_file():
+        return
+    text = p.read_text(encoding="utf-8")
+    if "corep4x_sd1bit_pins" in text:
+        return
+    for anchor, add in (
+        ("/* TRM ch.11 GPIO Matrix and IO MUX - native RMII, matrix SMI. */\n",
+         "static const unsigned int corep4x_sd1bit_pins[] = { 10, 7, 8, 50 };\n"
+         "static const struct p4_route corep4x_sd1bit_routes[] = {\n"
+         "\t{ P4_SIGNAL_NONE, 0 },\n"
+         "\t{ 1, 1, false, true },\n"
+         "\t{ 2, 2, false, true },\n"
+         "\t{ P4_SIGNAL_NONE, P4_SIGNAL_NONE, false, true },\n"
+         "};\n\n"),
+        ("\t{ \"corep4x-sdmmc1\", corep4x_sdmmc1_pins,",
+         "\t{ \"corep4x-sd1bit\", corep4x_sd1bit_pins, corep4x_sd1bit_routes,\n"
+         "\t  ARRAY_SIZE(corep4x_sd1bit_pins) },\n"),
+    ):
+        if text.count(anchor) != 1:
+            raise RuntimeError(f"pinctrl sd1bit anchor not found: {anchor!r}")
+        text = text.replace(anchor, add + anchor, 1)
+    p.write_text(text, encoding="utf-8")
+
+
 def patch_esp32p4fb(linux_dir: Path) -> None:
     p = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4fb.c"
     if not p.is_file():
@@ -1080,6 +1107,161 @@ def patch_esp32p4_boot_chime(linux_dir: Path) -> None:
          BOOT_CHIME_CALL + es, "ES8311 reset")
 
 
+def patch_esp32p4fb_user_mmap_flush(linux_dir: Path) -> None:
+    """Write back the user mapping of /dev/fb0, not only the kernel alias.
+
+    The ESP32-P4 caches are tagged by the PSRAM window address, so pixels a
+    process writes through its fb mmap sit in different cache lines than the
+    kernel's 0x49000000 alias that the 50 ms ticker flushed. Only lines that
+    happened to be evicted reached PSRAM, and the panel showed stripes.
+    """
+    def sub(path: Path, marker: str, old: str, new: str, what: str) -> None:
+        text = path.read_text(encoding="utf-8")
+        if marker in text:
+            return
+        if old not in text:
+            raise RuntimeError(f"{path.name} anchor not found: {what}")
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    cache = linux_dir / "drivers" / "cache" / "esp32p4_cache.c"
+    hdr = linux_dir / "include" / "linux" / "soc" / "espressif" / "esp32p4.h"
+    fbc = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4fb.c"
+    if not (cache.is_file() and hdr.is_file() and fbc.is_file()):
+        return
+    sub(cache, "esp32p4_vm_cache_writeback(",
+        "EXPORT_SYMBOL_GPL(esp32p4_vm_cache_wb_inval);\n",
+        "EXPORT_SYMBOL_GPL(esp32p4_vm_cache_wb_inval);\n\n"
+        "/* Write back L1D and L2 for a PSRAM window range; nothing is dropped. */\n"
+        "int esp32p4_vm_cache_writeback(u32 start, u32 size)\n"
+        "{\n"
+        "\treturn p4_cache_vm_range_op(start, size, P4_CACHE_SYNC_WB, false);\n"
+        "}\n"
+        "EXPORT_SYMBOL_GPL(esp32p4_vm_cache_writeback);\n",
+        "vm writeback export")
+    sub(hdr, "esp32p4_vm_cache_writeback(",
+        "int esp32p4_vm_cache_wb_inval(u32 start, u32 size);\n",
+        "int esp32p4_vm_cache_wb_inval(u32 start, u32 size);\n"
+        "int esp32p4_vm_cache_writeback(u32 start, u32 size);\n",
+        "vm writeback prototype")
+    sub(fbc, "mmap_va;",
+        "\tatomic_t mmap_active;\n",
+        "\tatomic_t mmap_active;\n"
+        "\t/* Last user mapping; its cache lines alias the scanout buffer. */\n"
+        "\tunsigned long mmap_va;\n"
+        "\tunsigned long mmap_len;\n",
+        "p4_fb mmap fields")
+    sub(fbc, "esp32p4_vm_cache_writeback(READ_ONCE(fb->mmap_va)",
+        "\tp4_fb_flush(fb->info, 0, P4_FB_SIZE);\n"
+        "\tschedule_delayed_work(&fb->mmap_flush_work, msecs_to_jiffies(50));\n",
+        "\tif (READ_ONCE(fb->mmap_len))\n"
+        "\t\tesp32p4_vm_cache_writeback(READ_ONCE(fb->mmap_va),\n"
+        "\t\t\t\t\t   READ_ONCE(fb->mmap_len));\n"
+        "\tp4_fb_flush(fb->info, 0, P4_FB_SIZE);\n"
+        "\tschedule_delayed_work(&fb->mmap_flush_work, msecs_to_jiffies(50));\n",
+        "mmap ticker user writeback")
+    sub(fbc, "WRITE_ONCE(fb->mmap_va, vma->vm_start);",
+        "\tvma->vm_private_data = fb;\n\tvma->vm_ops = &p4_fb_vm_ops;\n",
+        "\tWRITE_ONCE(fb->mmap_va, vma->vm_start);\n"
+        "\tWRITE_ONCE(fb->mmap_len, size);\n"
+        "\tvma->vm_private_data = fb;\n\tvma->vm_ops = &p4_fb_vm_ops;\n",
+        "record user mapping")
+    sub(fbc, "WRITE_ONCE(fb->mmap_len, 0);",
+        "\tif (fb && atomic_dec_and_test(&fb->mmap_active))\n",
+        "\tif (fb && atomic_dec_and_test(&fb->mmap_active))\n"
+        "\t\tWRITE_ONCE(fb->mmap_len, 0);\n"
+        "\tif (fb && !atomic_read(&fb->mmap_active))\n",
+        "forget user mapping")
+
+
+def patch_esp32p4_mmu_lost_stores(linux_dir: Path) -> None:
+    """Never invalidate cache lines the other hart may be writing.
+
+    Reading /proc/PID/cmdline (ps, pidof) calls flush_dcache_page() on the
+    target's stack page. The base code wrote back and then invalidated the
+    target's writable user alias while the target kept running on the other
+    hart: stores in between were dropped, and processes crashed at random.
+    Revoke and unmap the writable alias first; its owner faults it back in.
+
+    The vmalloc flush had the same write-back + invalidate race on live
+    neighbours of freed areas. esp32p4_mmu_update_kernel_pte() already cleans
+    each page when its mapping goes away, so that loop is dropped.
+    """
+    path = linux_dir / "arch" / "riscv" / "mm" / "esp32p4_mmu.c"
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+
+    def sub(marker: str, old: str, new: str, what: str) -> None:
+        nonlocal text
+        if marker in text:
+            return
+        if text.count(old) != 1:
+            raise RuntimeError(f"esp32p4_mmu.c anchor not found: {what}")
+        text = text.replace(old, new, 1)
+
+    sub("corep4x: revoke writable aliases",
+        "void esp32p4_mmu_flush_dcache_folio(unsigned long pfn, unsigned int nr_pages)\n{\n",
+        "static void p4_flush_user_slots(struct mm_struct *mm, unsigned int first,\n"
+        "\t\t\t\tunsigned int end);\n\n"
+        "/* corep4x: revoke writable aliases; callers must not hold p4_hw_lock. */\n"
+        "static void p4_unmap_writable_aliases(unsigned long pfn, unsigned int nr_pages)\n"
+        "{\n"
+        "\tunsigned long flags;\n"
+        "\tunsigned int i, s;\n"
+        "\tu16 phys_page;\n\n"
+        "\tfor (i = 0; i < nr_pages; i++) {\n"
+        "\t\tif (!p4_pfn_to_psram_page(pfn + i, &phys_page))\n"
+        "\t\t\tcontinue;\n"
+        "\t\traw_spin_lock_irqsave(&p4_hw_lock, flags);\n"
+        "\t\tfor_each_set_bit(s, p4_hw_installed_bm, P4_MMU_USER_SLOTS)\n"
+        "\t\t\tif (p4_hw_installed_phys[s] == phys_page &&\n"
+        "\t\t\t    test_bit(s, p4_hw_installed_writable))\n"
+        "\t\t\t\tbreak;\n"
+        "\t\traw_spin_unlock_irqrestore(&p4_hw_lock, flags);\n"
+        "\t\tif (s < P4_MMU_USER_SLOTS)\n"
+        "\t\t\tp4_flush_user_slots(NULL, s, s + 1);\n"
+        "\t}\n"
+        "}\n\n"
+        "void esp32p4_mmu_flush_dcache_folio(unsigned long pfn, unsigned int nr_pages)\n{\n",
+        "flush_dcache_folio")
+    sub("p4_unmap_writable_aliases(pfn, nr_pages);",
+        "\tif (!need_lock)\n\t\treturn;\n\n\traw_spin_lock_irqsave(&p4_hw_lock, flags);\n",
+        "\tif (!need_lock)\n\t\treturn;\n\n"
+        "\tp4_unmap_writable_aliases(pfn, nr_pages);\n\n"
+        "\traw_spin_lock_irqsave(&p4_hw_lock, flags);\n",
+        "flush_dcache_folio lock")
+    sub("corep4x: write back only",
+        "\t\t\t    test_bit(s, p4_hw_installed_writable))\n"
+        "\t\t\t\tp4_cache_wb_inval_va(P4_MMU_USER_START +\n"
+        "\t\t\t\t\t\t     ((u32)s << PAGE_SHIFT),\n"
+        "\t\t\t\t\t\t     PAGE_SIZE);\n"
+        "\t\t}\n"
+        "\t\tp4_cache_wb_inval_va(linear, PAGE_SIZE);\n"
+        "\t\tfor_each_set_bit(s, p4_hw_installed_bm, P4_MMU_USER_SLOTS) {\n"
+        "\t\t\tif (p4_hw_installed_phys[s] == phys_page)\n",
+        "\t\t\t    test_bit(s, p4_hw_installed_writable))\n"
+        "\t\t\t\t/* corep4x: write back only; the page came back. */\n"
+        "\t\t\t\tesp32p4_vm_cache_writeback(P4_MMU_USER_START +\n"
+        "\t\t\t\t\t\t\t   ((u32)s << PAGE_SHIFT),\n"
+        "\t\t\t\t\t\t\t   PAGE_SIZE);\n"
+        "\t\t}\n"
+        "\t\tp4_cache_wb_inval_va(linear, PAGE_SIZE);\n"
+        "\t\tfor_each_set_bit(s, p4_hw_installed_bm, P4_MMU_USER_SLOTS) {\n"
+        "\t\t\tif (p4_hw_installed_phys[s] == phys_page &&\n"
+        "\t\t\t    !test_bit(s, p4_hw_installed_writable))\n",
+        "alias write-back")
+    sub("corep4x: update_kernel_pte() cleaned",
+        "\tunsigned long a;\n\n\tatomic_inc(&st_tlb_flushes);\n"
+        "\tif (start < P4_MMU_VMALLOC_START)\n\t\tstart = P4_MMU_VMALLOC_START;\n"
+        "\tif (end > P4_MMU_VMALLOC_END)\n\t\tend = P4_MMU_VMALLOC_END;\n"
+        "\tfor (a = start & PAGE_MASK; a < end; a += PAGE_SIZE)\n"
+        "\t\tp4_cache_wb_inval_va((u32)a, PAGE_SIZE);\n",
+        "\t/* corep4x: update_kernel_pte() cleaned every page it unmapped. */\n"
+        "\tatomic_inc(&st_tlb_flushes);\n",
+        "flush_tlb_kernel_range")
+    path.write_text(text, encoding="utf-8")
+
+
 def patch_corep4x_dsi_vpad(linux_dir: Path) -> None:
     """Scan COREP4X_LCD_V_PAD black lines after the 480 visible ones.
 
@@ -1335,7 +1517,10 @@ def main() -> int:
     dts_src = Path(sys.argv[2]) if len(sys.argv) == 3 else None
 
     patch_pinctrl(linux_dir)
+    patch_pinctrl_sd1bit(linux_dir)
     patch_esp32p4fb(linux_dir)
+    patch_esp32p4fb_user_mmap_flush(linux_dir)
+    patch_esp32p4_mmu_lost_stores(linux_dir)
     patch_esp32p4_dsi(linux_dir)
     patch_corep4x_dsi_vpad(linux_dir)
     patch_esp32p4_rev3(linux_dir)

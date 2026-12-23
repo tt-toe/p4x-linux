@@ -3,8 +3,11 @@
 ::sysinit:/bin/mount -t sysfs sysfs /sys
 ::sysinit:/bin/mkdir -p /dev/pts /dev/shm
 ::sysinit:/bin/mount -t devpts devpts /dev/pts
-::sysinit:/bin/hostname -F /etc/hostname
-::sysinit:/etc/init.d/rcS
+
+# OpenRC runlevels (docs/08). "once": the shells below do not wait for services.
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::once:/sbin/openrc default
 
 # Primary serial/USB-JTAG console
 console::respawn:/sbin/getty -L console 115200 vt100
@@ -13,5 +16,5 @@ console::respawn:/sbin/getty -L console 115200 vt100
 tty1::respawn:/sbin/getty -n -l /bin/sh 38400 tty1 linux
 
 ::ctrlaltdel:/sbin/reboot
-::shutdown:/etc/init.d/rcK
+::shutdown:/sbin/openrc shutdown
 ::shutdown:/bin/umount -a -r

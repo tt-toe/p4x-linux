@@ -14,11 +14,11 @@
 - Faces Bottom3のバッテリーで稼動
 - USB-CポートのUSB Serial/JTAGコンソール
 - USB-Aホスト（USBメモリ: VFAT / exFAT / ext4、USBキーボード）
-- microSD（SPI 接続）
+- microSD（SDMMC 1ビット接続）
+- マイクロSD上のX11、タッチパネルによるポインタ操作（[docs/07](./docs/07-x11-tinyx-and-microsd.md)）
 - オーディオ再生録音
 
-未確認: タッチパネル、RTC、Ethernet、IMU、X11(マイクロSD使用)
-（[docs/07](./docs/07-x11-tinyx-and-microsd.md)）。
+未確認: RTC、Ethernet、IMU。
 
 ## TODO
 
@@ -32,14 +32,14 @@
 | 表示           | 480x480 フレームバッファコンソール                     | ✅   |                           |
 | 表示           | バックライト制御（`/sys/class/backlight`）             | 🟡   |                           |
 | 表示           | 2Dアクセラレーション（PPA / 2D-DMA）                   | ⬜   |                           |
-| 表示           | マイクロSD上のX11起動                                     | 🟡   | 未検証                    |
+| 表示           | マイクロSD上のX11起動                                     | ✅   | `openrc x11`                    |
 | 入力           | Faces Keyboard3                                        | ✅   |                           |
-| 入力           | タッチパネル                                           | 🟡   |                           |
+| 入力           | タッチパネル                                           | ✅   |                           |
 | 入力           | USBキーボード / マウス（HID）                          | ✅   | USB-AはFull Speedで動作   |
 | USB            | USB-Aホスト                                            | ✅   |                           |
 | USB            | USB-Cデバイスモード                                    | ⬜   |                           |
 | ストレージ     | マイクロSD（SPI）                                      | ✅   |                           |
-| ストレージ     | マイクロSD（SDMMC）                                    | ⬜   |                           |
+| ストレージ     | マイクロSD（SDMMC）                                    | ✅   |                           |
 | 音声           | 再生 / 録音                                            | ✅   |                           |
 | ネットワーク   | Ethernet                                               | 🟡   |                           |
 | ネットワーク   | Wi-Fi / Bluetooth                                      | ⬜   |                           |

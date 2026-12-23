@@ -18,18 +18,22 @@ Board drivers, how they are wired, and the constraints to keep. Pins are in
 SoC-level changes (rev3, SMP, PMP, DMA window, USB PHY, console) are applied
 by `src/scripts/wire-kernel-drivers.py`; see [02](./02-architecture-and-build.md).
 
-## 2. microSD over SPI (`spi-esp32p4-fastbb`)
+## 2. microSD (SDMMC slot 1, 1-bit)
 
-- MMIO GPIO bit-bang SPI host. Registers are mapped with `devm_ioremap` (no region
-  request). The pins are obtained through gpiolib (`fastbb-sck/mosi/miso/cs-gpios` =
-  10/7/8/50), so pinctrl configures IO MUX, the GPIO matrix and input enable.
-- Child `mmc@0` = `mmc-spi-slot` -> `/dev/mmcblk0`. `vmmc-supply = <&vcc_l3b>`.
-- Throughput is about 86 KB/s read (bit-bang).
+- `&sdmmc` (`espressif,esp32p4-dw-mshc`, `slot-id = <1>`) through the GPIO matrix, group
+  `corep4x-sd1bit`: CLK G10, CMD G7, DAT0 G8, DAT3 G50 (pull-up only). DAT1/DAT2 are not
+  wired, so 4-bit is impossible. `/dev/mmcblk0`, 20 MHz, about 2.3 MB/s read.
+- **After flashing this over a build that used SPI, power-cycle the card once** (`reboot`
+  from Linux, or power off). A card that was put into SPI mode ignores SD commands until
+  it loses power; a reset over USB does not cut its power. The log then shows the bus
+  speed falling from 400 to 100 kHz and no `new SDHC card`.
+- The bit-bang SPI node `spi_sd` (`spi-esp32p4-fastbb`, about 0.1 MB/s) is kept, disabled,
+  for boards that need slot 1 for the Stamp-AddOn C6.
 
 ## 3. RTC (RX8130CE `0x32`)
 
 Mainline `CONFIG_RTC_DRV_RX8010` with `compatible = "epson,rx8130", "epson,rx8010"` ->
-`/dev/rtc0`. `S10corep4x` runs `hwclock -s -u` at boot and `hwclock -w -u` at shutdown.
+`/dev/rtc0`. The `corep4x` service runs `hwclock -s -u` at boot and `hwclock -w -u` at shutdown.
 
 ## 4. Ethernet (IP101GRI RMII)
 
@@ -99,7 +103,7 @@ playback and capture (full duplex).
   reading it in a 32-bit slot also works. Mixer: `ADC MIC1 Capture Volume`,
   `ADC MIC2 Capture Volume` (PGA 0..14 = 0..37.5 dB, default 10 = 30 dB).
   No per-stream register work is needed. MIC3 (AEC loopback) is powered but not on SDOUT1.
-- **Defaults** (`/etc/init.d/S10corep4x`): the ES8311 `DAC Playback Volume` resets to 0
+- **Defaults** (`/etc/init.d/corep4x`): the ES8311 `DAC Playback Volume` resets to 0
   (-95.5 dB, silent). The script sets it to 179 (-6 dB; 191 = 0 dB) and both mic PGAs to 10.
 - **Userspace**: `alsa-utils` reduced to `amixer`, `aplay`, `arecord` to fit the 3 MiB rootfs.
   `/tmp` is read-only (SquashFS root); write scratch files to devtmpfs (`/dev`) or to
@@ -144,7 +148,9 @@ Mainline `CONFIG_IIO_ST_LSM6DSX_I2C`, `compatible = "st,lsm6ds3tr-c"` -> IIO acc
 
 ## 9. Optional Wi-Fi (Stamp-AddOn C6, SDIO slot 1)
 
-The `sdmmc` node (`espressif,esp32p4-dw-mshc`) and `c6_pwrseq` (reset GPIO42) are
-present but `status = "disabled"` because the add-on is not fitted by default.
-The `dw_mmc` host is built (`CONFIG_MMC_DW`). No ESP-Hosted Wi-Fi driver is
-included in the image.
+Slot 1 now drives the microSD card. To use a C6, disable the microSD setup of `&sdmmc`,
+enable `spi_sd`, and give `&sdmmc` `pinctrl-0 = <&pins_sdmmc1>`, `bus-width = <4>`,
+`mmc-pwrseq = <&c6_pwrseq>`, `non-removable`, `cap-sdio-irq`, `no-mmc` and `no-sd`.
+
+`c6_pwrseq` holds the reset GPIO42. No ESP-Hosted Wi-Fi driver is included in the image.
+This setup has not been tested on CoreP4X.

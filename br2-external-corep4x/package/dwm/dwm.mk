@@ -21,7 +21,7 @@ define DWM_BUILD_CMDS
 		XINERAMALIBS="" \
 		XINERAMAFLAGS="" \
 		CFLAGS="$(TARGET_CFLAGS) -std=c99 -D_DEFAULT_SOURCE -D_BSD_SOURCE -D_XOPEN_SOURCE=700L -DVERSION=\\\"$(DWM_VERSION)\\\" -I$(STAGING_DIR)/usr/include -I$(STAGING_DIR)/usr/include/freetype2" \
-		LDFLAGS="$(TARGET_LDFLAGS) -L$(STAGING_DIR)/usr/lib -lX11 -lfontconfig -lXft"
+		LDFLAGS="$(TARGET_LDFLAGS) `$(PKG_CONFIG_HOST_BINARY) --libs x11 xft fontconfig`"
 endef
 
 define DWM_INSTALL_TARGET_CMDS

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Launch TinyX (Xfbdev) + dwm + st / FLTK from the CoreP4X MicroSD image.
+# Launch TinyX (Xfbdev) + dwm + st from the CoreP4X MicroSD image.
 set -eu
 
 SD="/mnt/sd"
 
 if ! mountpoint -q "${SD}" 2>/dev/null; then
-	/etc/init.d/S20microsd start || true
+	rc-service microsd start || true
 fi
 
 if [ ! -x "${SD}/usr/bin/Xfbdev" ]; then
@@ -13,12 +13,21 @@ if [ ! -x "${SD}/usr/bin/Xfbdev" ]; then
 	exit 1
 fi
 
-for d in dev proc sys tmp; do
+# dev/pts is a separate mount and a plain bind does not carry it; st needs it
+# for openpty().
+for d in dev dev/pts proc sys; do
 	mkdir -p "${SD}/${d}"
 	if ! mountpoint -q "${SD}/${d}" 2>/dev/null; then
 		mount --bind "/${d}" "${SD}/${d}"
 	fi
 done
+# The flash BusyBox is already in RAM and loads far faster than the card's copy.
+if ! mountpoint -q "${SD}/bin/busybox" 2>/dev/null; then
+	mount --bind /bin/busybox "${SD}/bin/busybox" || true
+fi
+# Keep the card's own /tmp: the flash /tmp is read-only, and on the card
+# /var/cache points into /tmp, so the fontconfig cache survives sessions.
+mkdir -p "${SD}/tmp"
 
 mkdir -p "${SD}/tmp/.X11-unix"
 chmod 1777 "${SD}/tmp" "${SD}/tmp/.X11-unix"

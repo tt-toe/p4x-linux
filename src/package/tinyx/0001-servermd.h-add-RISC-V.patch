@@ -1,0 +1,31 @@
+From 43673c11bd26b779e9ff9909b5c8586cd3262c34 Mon Sep 17 00:00:00 2001
+From: TTT <ttt@localhost>
+Date: Sun, 20 Dec 2026 00:00:00 +0000
+Subject: [PATCH] servermd.h: add RISC-V
+
+RISC-V is little-endian; without a block GLYPHPADBYTES is undefined and
+fb/fb.h stops the build.
+---
+ include/servermd.h | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/include/servermd.h b/include/servermd.h
+index 7b373ca..b19d850 100644
+--- a/include/servermd.h
++++ b/include/servermd.h
+@@ -324,6 +324,15 @@ SOFTWARE.
+ 
+ #endif /* linux/m68k */
+ 
++#if defined(__riscv)
++
++#define IMAGE_BYTE_ORDER	LSBFirst
++#define BITMAP_BIT_ORDER	LSBFirst
++#define GLYPHPADBYTES		4
++#define GETLEFTBITS_ALIGNMENT	1
++
++#endif /* RISC-V */
++
+ 
+ /* linux on the Compaq Itsy */
+ #if defined(linux) && defined(__arm__)

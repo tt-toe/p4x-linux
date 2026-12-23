@@ -4,8 +4,6 @@ export DISPLAY=:0
 export HOME=/root
 export TERM=st-256color
 
-xsetroot -solid "#18202c" 2>/dev/null || true
-
 # Launch suckless st terminal automatically on startup
 st -f "DejaVu Sans Mono:pixelsize=14" &
 

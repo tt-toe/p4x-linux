@@ -255,6 +255,11 @@ def collect_file_copies() -> list[tuple[Path, Path]]:
                 EXT / "board" / "m5stack-corep4x" / name,
             )
         )
+    package_src = SRC / "package"
+    if package_src.is_dir():
+        for p in sorted(package_src.rglob("*")):
+            if p.is_file():
+                copies.append((p, EXT / "package" / p.relative_to(package_src)))
     for ov_name in ("overlay", "overlay-sd"):
         overlay_src = SRC / ov_name
         overlay_dst = EXT / "board" / "m5stack-corep4x" / ov_name

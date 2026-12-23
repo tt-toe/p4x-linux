@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+description="Kernel log daemon"
+command="/sbin/klogd"
+command_args="-n"
+command_background=true
+pidfile="/run/klogd.pid"
+
+depend()
+{
+	need syslogd
+}

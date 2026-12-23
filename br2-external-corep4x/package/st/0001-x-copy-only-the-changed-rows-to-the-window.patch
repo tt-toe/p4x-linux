@@ -1,0 +1,87 @@
+From: TTT <ttt@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] x: copy only the changed rows to the window
+
+xfinishdraw() copied the whole window for every typed character. On CoreP4X
+that is about 440 KB through each stage of the X server for a 16-pixel row.
+---
+--- a/x.c	2026-12-23 08:27:01.546340756 +0900
++++ b/x.c	2026-12-23 08:27:24.309140073 +0900
+@@ -141,6 +141,7 @@
+ } DC;
+ 
+ static inline ushort sixd_to_16bit(int);
++static void xdamagerow(int);
+ static int xmakeglyphfontspecs(XftGlyphFontSpec *, const Glyph *, int, int, int);
+ static void xdrawglyphfontspecs(const XftGlyphFontSpec *, Glyph, int, int, int);
+ static void xdrawglyph(Glyph, int, int);
+@@ -220,6 +221,8 @@
+ static XWindow xw;
+ static XSelection xsel;
+ static TermWindow win;
++/* Rows of xw.buf changed since the last copy to the window. */
++static int damy0, damy1;
+ 
+ /* Font Ring Cache */
+ enum {
+@@ -755,6 +758,8 @@
+ 			DefaultDepth(xw.dpy, xw.scr));
+ 	XftDrawChange(xw.draw, xw.buf);
+ 	xclear(0, 0, win.w, win.h);
++	damy0 = 0;
++	damy1 = win.h;
+ 
+ 	/* resize to new width */
+ 	xw.specbuf = xrealloc(xw.specbuf, col * sizeof(GlyphFontSpec));
+@@ -1463,6 +1468,8 @@
+ 	if (base.mode & ATTR_INVISIBLE)
+ 		fg = bg;
+ 
++	xdamagerow(y);
++
+ 	/* Intelligent cleaning up of the borders. */
+ 	if (x == 0) {
+ 		xclear(0, (y == 0)? 0 : winy, borderpx,
+@@ -1516,6 +1523,21 @@
+ 	xdrawglyphfontspecs(&spec, g, numspecs, x, y);
+ }
+ 
++static void
++xdamagerow(int y)
++{
++	int winy = borderpx + y * win.ch;
++	int y0 = y == 0 ? 0 : winy;
++	int y1 = winy + win.ch >= borderpx + win.th ? win.h : winy + win.ch;
++
++	if (damy0 < damy1) {
++		y0 = MIN(damy0, y0);
++		y1 = MAX(damy1, y1);
++	}
++	damy0 = y0;
++	damy1 = y1;
++}
++
+ void
+ xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
+ {
+@@ -1528,6 +1550,7 @@
+ 
+ 	if (IS_SET(MODE_HIDE))
+ 		return;
++	xdamagerow(cy);
+ 
+ 	/*
+ 	 * Select the right color for the right mode.
+@@ -1685,8 +1708,10 @@
+ void
+ xfinishdraw(void)
+ {
+-	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, 0, win.w,
+-			win.h, 0, 0);
++	if (damy0 < damy1)
++		XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, damy0,
++				win.w, damy1 - damy0, 0, damy0);
++	damy0 = damy1 = 0;
+ 	XSetForeground(xw.dpy, dc.gc,
+ 			dc.col[IS_SET(MODE_REVERSE)?
+ 				defaultfg : defaultbg].pixel);

@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+description="X11 session (Xfbdev, dwm, st) from the microSD card"
+command="/usr/bin/startx-corep4x"
+command_background=true
+pidfile="/run/x11.pid"
+output_log="/run/x11.log"
+error_log="/run/x11.log"
+# The session closes its X clients before it exits.
+retry="TERM/15/KILL/5"
+
+depend()
+{
+	need microsd
+}
+
+stop_post()
+{
+	local d n=0
+
+	# st is not a child of the session; it exits when its X server is gone.
+	while pidof Xfbdev dwm st >/dev/null && [ "${n}" -lt 10 ]; do
+		sleep 1
+		n=$((n + 1))
+	done
+	# startx-corep4x binds these; the card cannot be unmounted under them.
+	for d in bin/busybox dev/pts dev proc sys; do
+		if mountinfo -q "/mnt/sd/${d}"; then
+			umount "/mnt/sd/${d}"
+		fi
+	done
+	return 0
+}

@@ -1,0 +1,95 @@
+From: TTT <ttt@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] fbdev, fb: fewer and faster copies per update
+
+Write the shadow pixmap to /dev/fb0 directly, one pwrite() per band of damaged
+rows instead of everything between the first and last one. fbBlt() had its
+overlap test inverted: it used memcpy() only for overlapping copies and the
+slow word loop for all others.
+---
+diff -ru a/fb/fbblt.c b/fb/fbblt.c
+--- a/fb/fbblt.c	2026-12-23 08:30:01.031627802 +0900
++++ b/fb/fbblt.c	2026-12-23 08:30:01.050295183 +0900
+@@ -67,9 +67,8 @@
+         return;
+     }
+ 
+-    careful = !((srcLine < dstLine && srcLine + width * (bpp>>3) > dstLine) ||
+-    		(dstLine < srcLine && dstLine + width * (bpp>>3) > srcLine)) ||
+-    		(bpp & 7);
++    /* memmove() copes with overlap in a row, "upsidedown" with overlapping rows. */
++    careful = (bpp & 7) != 0;
+ 
+     if (alu == GXcopy && pm == FB_ALLONES && !careful &&
+         !(srcX & 7) && !(dstX & 7) && !(width & 7)) {
+@@ -85,10 +84,10 @@
+ 
+         if (!upsidedown)
+             for (i = 0; i < height; i++)
+-                memcpy(tmpdst + i * dstStride, tmpsrc + i * srcStride, width);
++                memmove(tmpdst + i * dstStride, tmpsrc + i * srcStride, width);
+         else
+             for (i = height - 1; i >= 0; i--)
+-                memcpy(tmpdst + i * dstStride, tmpsrc + i * srcStride, width);
++                memmove(tmpdst + i * dstStride, tmpsrc + i * srcStride, width);
+ 
+         return;
+     }
+diff -ru a/kdrive/fbdev/fbdev.c b/kdrive/fbdev/fbdev.c
+--- a/kdrive/fbdev/fbdev.c	2026-12-23 08:30:01.030245521 +0900
++++ b/kdrive/fbdev/fbdev.c	2026-12-23 08:30:01.050113896 +0900
+@@ -302,24 +302,43 @@
+ 
+ static ShadowUpdateProc fbdevShadowUpdate;
+ 
+-/* Copy the damage into the private framebuffer, then pwrite those rows. */
++/*
++ * Send the damaged rows to /dev/fb0. An unrotated shadow has the layout of the
++ * framebuffer and is written as it is; other cases go through the private copy.
++ */
+ static void fbdevUpdatePwrite(ScreenPtr pScreen, shadowBufPtr pBuf)
+ {
+ 	KdScreenPriv(pScreen);
+ 	FbdevPriv *priv = pScreenPriv->card->driver;
+ 	RegionPtr damage = shadowDamage(pBuf);
+-	BoxPtr ext = REGION_EXTENTS(damage);
+-	int y1 = ext->y1, y2 = ext->y2;
++	BoxPtr box = REGION_RECTS(damage);
++	int n = REGION_NUM_RECTS(damage);
+ 	size_t stride = priv->fix.line_length;
++	PixmapPtr pShadow = pBuf->pPixmap;
++	char *base = priv->fb;
+ 
+-	(*fbdevShadowUpdate) (pScreen, pBuf);
+-	if (y1 < 0)
+-		y1 = 0;
+-	if (y2 > (int) priv->var.yres)
+-		y2 = priv->var.yres;
+-	if (y2 > y1)
+-		(void) pwrite(priv->fd, priv->fb + y1 * stride,
+-			      (y2 - y1) * stride, y1 * stride);
++	if (fbdevShadowUpdate == shadowUpdatePacked &&
++	    pShadow->devKind == (int) stride &&
++	    pShadow->drawable.height >= (int) priv->var.yres)
++		base = pShadow->devPrivate.ptr;
++	else
++		(*fbdevShadowUpdate) (pScreen, pBuf);
++
++	/* Boxes are sorted by y1; join the ones whose rows touch. */
++	while (n > 0) {
++		int y1 = box->y1, y2 = box->y2;
++
++		for (box++, n--; n > 0 && box->y1 <= y2; box++, n--)
++			if (box->y2 > y2)
++				y2 = box->y2;
++		if (y1 < 0)
++			y1 = 0;
++		if (y2 > (int) priv->var.yres)
++			y2 = priv->var.yres;
++		if (y2 > y1)
++			(void) pwrite(priv->fd, base + y1 * stride,
++				      (y2 - y1) * stride, y1 * stride);
++	}
+ }
+ 
+ static void *fbdevWindowLinear(ScreenPtr pScreen,

@@ -1,0 +1,36 @@
+#!/sbin/openrc-run
+description="Mount the microSD card (ext4/ext2/vfat) at /mnt/sd"
+
+MOUNT_POINT="/mnt/sd"
+
+start()
+{
+	local dev n=0
+
+	ebegin "Mounting microSD at ${MOUNT_POINT}"
+	if mountinfo -q "${MOUNT_POINT}"; then
+		eend 0
+		return 0
+	fi
+	# The kernel may still be probing the card.
+	while [ ! -b /dev/mmcblk0 ] && [ "${n}" -lt 5 ]; do
+		sleep 1
+		n=$((n + 1))
+	done
+	for dev in /dev/mmcblk0p1 /dev/mmcblk0; do
+		if [ -b "${dev}" ] && mount -o rw,noatime "${dev}" "${MOUNT_POINT}" 2>/dev/null; then
+			eend 0
+			return 0
+		fi
+	done
+	eend 1 "No usable microSD card"
+}
+
+stop()
+{
+	ebegin "Unmounting microSD"
+	if mountinfo -q "${MOUNT_POINT}"; then
+		umount "${MOUNT_POINT}"
+	fi
+	eend $?
+}

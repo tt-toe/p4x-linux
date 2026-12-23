@@ -1,0 +1,19 @@
+config BR2_PACKAGE_TINYX
+	bool "tinyx (Xfbdev)"
+	depends on BR2_USE_MMU # fork()
+	# The ESP32-P4 kernel only loads 64 KiB-aligned static-pie programs, so
+	# the X11 image is BR2_STATIC_LIBS. Buildroot hides X.org there only
+	# because libX11 may dlopen() locale modules, which it does not need.
+	select BR2_PACKAGE_XORG7
+	select BR2_PACKAGE_XORGPROTO
+	select BR2_PACKAGE_XLIB_LIBXFONT
+	select BR2_PACKAGE_XLIB_LIBFONTENC
+	select BR2_PACKAGE_XLIB_LIBXTST # XTest.h
+	select BR2_PACKAGE_XLIB_XTRANS
+	help
+	  TinyX: the Xfbdev KDrive X server, maintained by Tiny Core
+	  Linux after it was dropped from xorg-server. No XKB, no
+	  XInput: the keyboard is read from the Linux console and the
+	  pointer from /dev/input/mice.
+
+	  https://github.com/tinycorelinux/tinyx

@@ -35,7 +35,7 @@ external pull-up.
 - When enabling a channel, `apply()` must also set the pin to output + push-pull;
   otherwise M5IOE1 produces no PWM output.
 - DT: `backlight { compatible = "pwm-backlight"; pwms = <&m5ioe1 0 1000000 0>; }` ->
-  `/sys/class/backlight/backlight/brightness`. `S10corep4x` sets 50 % at boot.
+  `/sys/class/backlight/backlight/brightness`. the `corep4x` service sets 50 % at boot.
 
 ## 2. M5PM1 (`src/drivers/mfd/m5pm1-pmic.c`, `CONFIG_MFD_M5PM1`)
 

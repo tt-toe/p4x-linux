@@ -1,0 +1,10 @@
+config BR2_PACKAGE_DWM
+	bool "dwm (suckless dynamic window manager)"
+	depends on BR2_PACKAGE_XORG7
+	select BR2_PACKAGE_XLIB_LIBX11
+	select BR2_PACKAGE_XLIB_LIBXFT
+	select BR2_PACKAGE_FONTCONFIG
+	select BR2_PACKAGE_FREETYPE
+	help
+	  dwm is a dynamic window manager for X11 by suckless.org.
+	  Ideal for M5Stack CoreP4X 480x480 TinyX/Xfbdev environments.

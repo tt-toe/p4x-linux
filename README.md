@@ -14,10 +14,11 @@ Verified on hardware:
 - Battery operation via Faces Bottom3
 - USB Serial/JTAG console over the USB-C port
 - USB-A host (USB flash drives: VFAT / exFAT / ext4; USB keyboards)
-- microSD (over SPI)
+- microSD (SDMMC, 1-bit)
+- X11 from microSD with the touch panel as pointer ([docs/07](./docs/07-x11-tinyx-and-microsd.md))
 - Audio playback and recording
 
-Unverified: touchscreen, RTC, Ethernet, IMU, and X11 (via microSD) ([docs/07](./docs/07-x11-tinyx-and-microsd.md)).
+Unverified: RTC, Ethernet and IMU.
 
 ## TODO
 
@@ -31,14 +32,14 @@ Unverified: touchscreen, RTC, Ethernet, IMU, and X11 (via microSD) ([docs/07](./
 | Display  | 480x480 framebuffer console                       | ✅     |                                           |
 | Display  | Backlight control (`/sys/class/backlight`)        | 🟡     |                                           |
 | Display  | 2D acceleration (PPA / 2D-DMA)                    | ⬜     |                                           |
-| Display  | X11 boot from microSD                             | 🟡     | Unverified                                |
+| Display  | X11 boot from microSD                             | ✅     | `openrc x11`                                |
 | Input    | Faces Keyboard3                                   | ✅     |                                           |
-| Input    | Touchscreen                                       | 🟡     |                                           |
+| Input    | Touchscreen                                       | ✅     |                                           |
 | Input    | USB keyboard / mouse (HID)                        | ✅     | USB-A operates at Full Speed              |
 | USB      | USB-A host                                        | ✅     |                                           |
 | USB      | USB-C device mode                                 | ⬜     |                                           |
 | Storage  | microSD (SPI)                                     | ✅     |                                           |
-| Storage  | microSD (SDMMC)                                   | ⬜     |                                           |
+| Storage  | microSD (SDMMC)                                   | ✅     |                                           |
 | Audio    | Playback / recording                              | ✅     |                                           |
 | Network  | Ethernet                                          | 🟡     |                                           |
 | Network  | Wi-Fi / Bluetooth                                 | ⬜     |                                           |
