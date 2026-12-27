@@ -1,5 +1,6 @@
 # M5Stack CoreP4X external Kconfig menu
 menu "M5Stack CoreP4X packages"
+	source "$BR2_EXTERNAL_COREP4X_PATH/package/corep4x-config/Config.in"
 	source "$BR2_EXTERNAL_COREP4X_PATH/package/dwm/Config.in"
 	source "$BR2_EXTERNAL_COREP4X_PATH/package/openrc-static/Config.in"
 	source "$BR2_EXTERNAL_COREP4X_PATH/package/skk-jisyo/Config.in"

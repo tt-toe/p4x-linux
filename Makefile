@@ -18,6 +18,7 @@ test:
 	$(PYTHON) "$(ROOT)/tests/test-skk.py"
 	$(PYTHON) "$(ROOT)/tests/test-wifid.py"
 	$(PYTHON) "$(ROOT)/tests/test-esp-hosted-rx.py"
+	$(PYTHON) "$(ROOT)/tests/test-corep4x-config.py"
 
 bootstrap:
 	$(MAKE) -C "$(ROOT)/src" bootstrap

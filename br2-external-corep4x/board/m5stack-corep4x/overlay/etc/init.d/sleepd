@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+description="CoreP4X 2-stage sleep monitor (screen off + M5PM1 standby)"
+command="/usr/sbin/corep4x-sleepd"
+command_background=true
+pidfile="/run/sleepd.pid"
+output_log="/run/sleepd.log"
+error_log="/run/sleepd.log"
+
+depend()
+{
+	after corep4x
+}

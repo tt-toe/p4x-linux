@@ -42,8 +42,16 @@ runlevel() {
 }
 runlevel sysinit
 runlevel boot hostname corep4x
-runlevel default syslogd microsd data wifi
-mkdir -p "${target_dir}/data" "${target_dir}/flash" "${target_dir}/home"
+runlevel default syslogd microsd data wifi sleepd sshd
+[ -L "${target_dir}/etc/dropbear" ] && rm -f "${target_dir}/etc/dropbear"
+mkdir -p "${target_dir}/data" "${target_dir}/flash" "${target_dir}/home" \
+	"${target_dir}/etc/dropbear"
+chmod 0700 "${target_dir}/etc/dropbear"
+for b in sftp amixer aplay arecord; do
+	ln -sf "/mnt/sd/usr/bin/${b}" "${target_dir}/usr/bin/${b}"
+done
+mkdir -p "${target_dir}/usr/share"
+ln -sf /mnt/sd/usr/share/alsa "${target_dir}/usr/share/alsa"
 runlevel x11 x11
 runlevel shutdown killprocs
 ln -s ../default "${target_dir}/etc/runlevels/x11/default"

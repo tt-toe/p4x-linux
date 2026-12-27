@@ -1,2 +1,3 @@
 # login and su set HOME, USER and LOGNAME.
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+[ -r /etc/TZ ] && export TZ="$(cat /etc/TZ)"

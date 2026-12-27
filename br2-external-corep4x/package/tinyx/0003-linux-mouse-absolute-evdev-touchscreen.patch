@@ -5,20 +5,24 @@ Subject: [PATCH] linux/mouse: absolute evdev touchscreen
 "-mouse /dev/input/eventN" reads ABS_X/ABS_Y/BTN_TOUCH and moves the pointer
 to the touched position with button 1 held. Other -mouse devices keep the
 existing serial/PS/2 protocol code, so /dev/input/mice can be used as well.
+Also touches /run/x11-input (at most once per second) so corep4x-sleepd can
+observe touch activity despite EVIOCGRAB.
 ---
 --- a/kdrive/linux/mouse.c	2026-12-23 08:07:55.566100793 +0900
 +++ b/kdrive/linux/mouse.c	2026-12-23 08:07:55.584091298 +0900
-@@ -26,6 +26,9 @@
+@@ -26,6 +26,11 @@
  #endif
  #include <errno.h>
  #include <termios.h>
++#include <fcntl.h>
 +#include <string.h>
 +#include <sys/ioctl.h>
++#include <sys/stat.h>
 +#include <linux/input.h>
  #include <X11/X.h>
  #include <X11/Xproto.h>
  #include <X11/Xpoll.h>
-@@ -865,6 +868,104 @@
+@@ -865,6 +870,122 @@
  
  static int MouseInputType;
  
@@ -42,6 +46,21 @@ existing serial/PS/2 protocol code, so /dev/input/mice can be used as well.
 +	unsigned short type, code;
 +	int value;
 +} EvRecord;
++
++static void EvTouchNoteActivity(unsigned long sec, Bool force)
++{
++	static unsigned long last_sec;
++	int fd;
++
++	if (!force && sec == last_sec)
++		return;
++	last_sec = sec;
++	if (utimensat(AT_FDCWD, "/run/x11-input", NULL, 0) < 0) {
++		fd = open("/run/x11-input", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
++		if (fd >= 0)
++			close(fd);
++	}
++}
 +
 +static Bool EvTouchIsEvdev(const char *name)
 +{
@@ -68,14 +87,17 @@ existing serial/PS/2 protocol code, so /dev/input/mice can be used as well.
 +	if (n <= 0)
 +		return;
 +	n /= sizeof(ev[0]);
++	EvTouchNoteActivity(ev[0].sec, FALSE);
 +	for (i = 0; i < n; i++) {
 +		if (ev[i].type == EV_ABS && ev[i].code == ABS_X)
 +			et->x = ev[i].value;
 +		else if (ev[i].type == EV_ABS && ev[i].code == ABS_Y)
 +			et->y = ev[i].value;
-+		else if (ev[i].type == EV_KEY && ev[i].code == BTN_TOUCH)
++		else if (ev[i].type == EV_KEY && ev[i].code == BTN_TOUCH) {
 +			et->down = ev[i].value != 0;
-+		else if (ev[i].type == EV_SYN && ev[i].code == SYN_REPORT)
++			if (et->down)
++				EvTouchNoteActivity(ev[i].sec, TRUE);
++		} else if (ev[i].type == EV_SYN && ev[i].code == SYN_REPORT)
 +			KdEnqueueMouseEvent(mi, et->down ? KD_BUTTON_1 : 0,
 +				EvTouchScale(et->x, et->min_x, et->max_x,
 +					     screenInfo.screens[0]->width),
@@ -123,7 +145,7 @@ existing serial/PS/2 protocol code, so /dev/input/mice can be used as well.
  const char * const kdefaultMouse[] = {
  	"/dev/mouse",
  	"/dev/psaux",
-@@ -902,6 +1003,14 @@
+@@ -902,6 +1023,14 @@
  		} else
  			fd = open(mi->name, 2);
  

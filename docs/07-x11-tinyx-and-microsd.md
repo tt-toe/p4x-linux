@@ -40,7 +40,8 @@ runs `/usr/bin/corep4x-x11-session` in it. dwm, st and their programs run as `us
 |---|---|
 | Terminals | `st` (starts with X), `xterm` (about 10 s to its prompt) |
 | Applications | `xcalc`, `xclock`, `xeyes`, `xlogo`, `xmessage` |
-| Network | `xwifi`: touch `Wi-Fi` at the top right or press Alt+w ([06](./06-peripherals.md) §9) |
+| Config / Network | `config-x11` (`xwifi` symlink): touch `Config` at the top right or press Alt+w / Alt+c (2-pane 480x480 GUI: Wi-Fi, Display, Audio, System, Services, Power/2-stage sleep); `config-tui` (matching lightweight TUI); `ssh`, `scp`, `sftp` |
+| Audio | `amixer`, `aplay`, `arecord` (moved from flash; boot-time audio init uses `corep4x-cfg` direct ALSA ioctls) |
 | Settings | `xset`, `xsetroot`, `xrdb`, `xmodmap` |
 | Inspection | `xdpyinfo`, `xprop`, `xwininfo`, `xev`, `xlsfonts`, `xkill` |
 

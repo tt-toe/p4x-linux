@@ -6,6 +6,13 @@ COREP4X_BOARD_DIR := $(BR2_EXTERNAL_COREP4X_PATH)/board/m5stack-corep4x
 
 include $(sort $(wildcard $(BR2_EXTERNAL_COREP4X_PATH)/package/*/*.mk))
 
+# Dropbear's Makefile appends -static when STATIC=1, overriding -static-pie
+# (breaks musl rcrt1.o self-relocation on ESP32-P4).
+DROPBEAR_MAKE += STATIC=0
+
+# OpenSSH configure drops LDFLAGS unless passed via --with-ldflags.
+OPENSSH_CONF_OPTS += --with-ldflags="$(TARGET_LDFLAGS)"
+
 ifeq ($(BR2_LINUX_KERNEL),y)
 ifneq ($(filter espressif/esp32p4-m5stack-corep4x-mmu,$(call qstrip,$(BR2_LINUX_KERNEL_INTREE_DTS_NAME))),)
 LINUX_MAKE_FLAGS += CFLAGS_esp32p4-dsi.o=-I$(LINUX_DIR)/drivers/video/fbdev

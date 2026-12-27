@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+description="Dropbear SSH/SCP/SFTP server"
+command="/usr/sbin/dropbear"
+command_args="-R -B -E -F"
+command_background=true
+pidfile="/run/sshd.pid"
+output_log="/run/sshd.log"
+error_log="/run/sshd.log"
+
+depend()
+{
+	after hostname corep4x
+}
+
+start_pre()
+{
+	mkdir -p /etc/dropbear
+	chmod 0700 /etc/dropbear
+}

@@ -9,8 +9,8 @@ All OpenRC tools are linked into one static binary, `/usr/libexec/rc/rc-multical
 | Runlevel | Services | Entered |
 |---|---|---|
 | `sysinit` | none | boot |
-| `boot` | `hostname`, `corep4x` (clock, backlight, audio) | boot |
-| `default` | `syslogd` (`/run/messages`), `microsd`, `data`, `wifi` | `openrc default` (stops X) |
+| `boot` | `hostname`, `corep4x` (clock, backlight, audio via `corep4x-cfg` ALSA ioctl) | boot |
+| `default` | `syslogd` (`/run/messages`), `microsd`, `data`, `wifi`, `sleepd` (2-stage sleep), `sshd` (Dropbear SSH/SCP + `gesftpserver` SFTP) | `openrc default` (stops X) |
 | `x11` | `default` + `x11` | boot, in the background |
 | `shutdown` | `killprocs` | `reboot`, `poweroff` |
 
@@ -93,7 +93,8 @@ only puts the entry back and keeps the files. Files in partition 1 are lost, as 
   Xfbdev runs as root.
 - `adduser NAME` as root adds more. The `data` service creates missing homes under `/home`.
 - There is no udev: the `corep4x` service gives `/dev/fb0` and the backlight to `video`
-  and `/dev/snd/*` to `audio`. `amixer` and `aplay` are only in the flash system.
+  and `/dev/snd/*` to `audio`. Boot-time ES8311/ES7210 volume setup runs via `corep4x-cfg`'s
+  direct ALSA ioctls (no `amixer` needed in flash); `amixer` and `aplay` live on the microSD card.
 
 
 ## 3. Installing packages (study, not implemented)

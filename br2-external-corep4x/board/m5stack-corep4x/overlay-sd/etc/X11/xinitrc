@@ -4,12 +4,13 @@ export DISPLAY=:0
 export TERM=st-256color
 # UTF-8 line editing in the shell
 export LANG=C.UTF-8
+[ -r /etc/flash/TZ ] && export TZ="$(cat /etc/flash/TZ)"
 
 # Launch suckless st terminal automatically on startup
 st -f "DejaVu Sans Mono:pixelsize=15" &
 
-# dwm shows this at the top right; a touch (or Alt+w) opens xwifi.
-xsetroot -name " Wi-Fi "
+# dwm shows this at the top right; a touch (or Alt+w / Alt+c) opens config-x11.
+xsetroot -name " Config "
 
 # Run suckless dwm as window manager
 exec dwm
