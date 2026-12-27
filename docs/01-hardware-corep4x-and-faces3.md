@@ -32,7 +32,7 @@ documentation, the CoreP4X schematic (`CoreP4X_SCH_20261112`),
 | IMU | BMI270 | LSM6DS3TR-C `0x6A` (mainline `st_lsm6dsx`) |
 | microSD | SPI (`spi-esp32p4-fastbb`) | SDMMC slot 1, 1-bit (`dw_mmc`) |
 | Ethernet | none | IP101GRI RMII |
-| Wi-Fi | on-board ESP32-C6 SDIO | optional Stamp-AddOn C6; needs SDIO slot 1, which microSD uses |
+| Wi-Fi | on-board ESP32-C6 SDIO | optional Stamp-AddOn C6, shares SDMMC slot 1 with microSD ([06](./06-peripherals.md) §9) |
 
 ## 3. I2C
 

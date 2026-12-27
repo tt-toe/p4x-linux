@@ -47,6 +47,7 @@ changing a subsystem, and keep it in sync with the code.
 
 - **Do not change eFuses.** `USB_PHY_SEL = 1` is burned at the factory: debug USB-C =
   GPIO26/27, USB-C host = GPIO24/25.
+- The Stamp-AddOn C6 is sold with ESP-Hosted 2.x. The driver must work with it ([`docs/06`](./docs/06-peripherals.md) §9.4).
 - I2C0 (SCL GPIO9, SDA GPIO11) carries M5PM1 `0x6E`, M5IOE1 `0x4F`, ES8311 `0x18`,
   RX8130CE `0x32`, ES7210 `0x40`, CST3530 `0x58`, LSM6DS3TR-C `0x6A` and Faces
   Keyboard3 `0x08`. Keep it at 100 kHz.
@@ -75,7 +76,7 @@ changing a subsystem, and keep it in sync with the code.
 ```sh
 make sync          # src/ -> br2-external-corep4x/
 make check-sync    # verify they match
-make test          # host unit tests: Faces Keyboard3 (HZ = 100/250/1000), Japanese input
+make test          # host unit tests: Faces Keyboard3 (HZ = 100/250/1000), Japanese input, wifid, ESP-Hosted frames
 make -C src bootstrap
 make image         # src/out-corep4x/images/p4-corep4x_full_flash.bin
 ```
@@ -87,6 +88,6 @@ make image         # src/out-corep4x/images/p4-corep4x_full_flash.bin
 - [`docs/03-power-and-io-expander.md`](./docs/03-power-and-io-expander.md): M5PM1 and M5IOE1
 - [`docs/04-display-and-touch.md`](./docs/04-display-and-touch.md): ST7102 MIPI-DSI framebuffer, CST3530
 - [`docs/05-faces3-keyboard-driver.md`](./docs/05-faces3-keyboard-driver.md): Faces Keyboard3 protocol, layers, tests
-- [`docs/06-peripherals.md`](./docs/06-peripherals.md): microSD, RTC, Ethernet, USB host, audio, IMU, optional Wi-Fi
+- [`docs/06-peripherals.md`](./docs/06-peripherals.md): microSD, RTC, Ethernet, USB host, audio, IMU, Wi-Fi/Bluetooth module
 - [`docs/07-x11-tinyx-and-microsd.md`](./docs/07-x11-tinyx-and-microsd.md): X11 microSD image, speed
 - [`docs/08-openrc-and-packages.md`](./docs/08-openrc-and-packages.md): OpenRC runlevels, package installation study

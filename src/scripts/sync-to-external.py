@@ -199,6 +199,21 @@ PATCH_SPECS: tuple[PatchSpec, ...] = (
         makefile_path="drivers/mtd/devices/Makefile",
         makefile_addition="obj-$(CONFIG_MTD_ESP32P4_FLASH)\t+= esp32p4-flash.o\n",
     ),
+    PatchSpec(
+        patch_name="0009-net-esp-hosted.patch",
+        subject="net: add the Espressif ESP-Hosted 3.1.0 SDIO host driver",
+        description=(
+            "Wi-Fi and Bluetooth LE of a Stamp-AddOn C6 (ESP32-C6). From\n"
+            "esp-hosted-mcu 3.1.0, host/linux/eh_host_linux_kmod (GPL-2.0-only),\n"
+            "with support for the 2.x firmware that the module is sold with, a\n"
+            "permanent receive buffer, short transmit queues and the reset\n"
+            "left to mmc-pwrseq. drivers/net/Kconfig sources its Kconfig.\n"
+        ),
+        new_files=tuple(
+            (f"drivers/net/esp-hosted/{p.name}", f"drivers/net/esp-hosted/{p.name}")
+            for p in sorted((SRC / "drivers/net/esp-hosted").iterdir())
+        ),
+    ),
 )
 
 

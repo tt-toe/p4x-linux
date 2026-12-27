@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config ESP_HOSTED_SDIO
+	tristate "Espressif ESP-Hosted co-processor over SDIO"
+	depends on MMC && NETDEVICES && INET
+	help
+	  Wi-Fi (wlan0, /dev/esps0) and Bluetooth LE (HCI) of an ESP32-C6
+	  that runs the ESP-Hosted 2.x (as sold) or 3.x co-processor
+	  firmware. The driver never changes that firmware.

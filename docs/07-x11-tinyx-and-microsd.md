@@ -30,7 +30,7 @@ openrc x11               # start X; log in /run/x11.log
 rc-service x11 stop      # stop X and release the card's bind mounts
 ```
 
-`startx-corep4x` binds `/dev /dev/pts /proc /sys` and the flash BusyBox into the card, then
+`startx-corep4x` binds `/dev /dev/pts /proc /sys /run` and the flash BusyBox into the card, then
 runs `/usr/bin/corep4x-x11-session` in it. dwm, st and their programs run as `user`
 ([08](./08-openrc-and-packages.md) §2.3). st needs `/dev/pts` for its shell.
 
@@ -40,11 +40,12 @@ runs `/usr/bin/corep4x-x11-session` in it. dwm, st and their programs run as `us
 |---|---|
 | Terminals | `st` (starts with X), `xterm` (about 10 s to its prompt) |
 | Applications | `xcalc`, `xclock`, `xeyes`, `xlogo`, `xmessage` |
+| Network | `xwifi`: touch `Wi-Fi` at the top right or press Alt+w ([06](./06-peripherals.md) §9) |
 | Settings | `xset`, `xsetroot`, `xrdb`, `xmodmap` |
 | Inspection | `xdpyinfo`, `xprop`, `xwininfo`, `xev`, `xlsfonts`, `xkill` |
 
 Start them from st, for example `xcalc &`. Run one at a time: with X and one program
-about 2 MB of RAM is left. xcalc's pi and root keys show wrong glyphs, because the Adobe
+about 4-8 MB of RAM is left. xcalc's pi and root keys show wrong glyphs, because the Adobe
 symbol font is not installed.
 
 ## 3. X server (`src/package/tinyx`)
@@ -60,16 +61,56 @@ symbol font is not installed.
 
 | Measurement | Before | Now |
 |---|---|---|
-| X round trip (`XSync`) | 64 ms | 5 ms (80 MHz flash clock) |
+| X round trip (`XSync`) | 64 ms | 1.2-2 ms (80 MHz flash clock: 5 ms; then `patch_slub_tiny_keep_empty()`) |
 | SD read | about 0.1 MB/s | 2.3 MB/s (SDMMC) |
 | `st` appears after `openrc x11` | 18 s | 2-4 s |
-| key to pixels, median | over 2 s | about 0.2 s |
+| key to pixels, median | over 2 s | about 0.1 s (90 % within 0.2 s) |
 
-RAM is the remaining limit: about 2 MB is available with X running, so program pages are
-dropped and read again from the card, and single keys can still take 0.5 s or more. The
-kernel's slab uses 11 MB because every cache needs at least one 64 KiB page.
+When RAM runs short, program pages are dropped and read again from the card; a first key
+after a pause can then take over 1 s.
 
-Ideas not done, by expected effect: fewer kernel subsystems (slab), X programs in the
+Several kernel buffers scale with the page size. `SMALL_BUFFER_EDITS` in
+`wire-kernel-drivers.py` gives them the size they have with 4 KiB pages (slab: 12 MB
+before, 7 MB now):
+
+| Buffer | Before | Now |
+|---|---|---|
+| microSD: one scatter list for each of 192 requests | 1024 entries, 3 MB | 64 entries (256 KiB per request), 0.2 MB |
+| `iomap` reserve | 512 bios, 1.7 MB | 32 bios |
+| SquashFS metadata cache | 8 x 64 KiB | 8 x 8 KiB |
+| 7 hash tables | 64 KiB each | 4-16 KiB each |
+
+Removing kernel features frees little RAM, because the code runs from flash. EFI, I3C,
+Counter and the kyber scheduler are off (`linux.fragment`); this saves 116 KiB of flash.
+
+`SLUB_TINY` frees a slab as soon as it is empty and links up to 1000 objects again at the
+next allocation, so a one-byte socket write and read took 211 us. Keeping one empty slab
+per cache makes that 35-39 us and costs about 0.6 MB of slab.
+
+Drawing is not the limit (480x480x16, 450 KB per frame):
+
+| Operation | Time |
+|---|---|
+| `memcpy` in PSRAM / `pwrite` of a frame to `/dev/fb0` | 9 ms / 10 ms |
+| fill window / scroll window / pixmap to window | 14-50 / 14-25 / 23-37 ms |
+| one 9x18 cell | 0.01-0.14 ms |
+| `XPutImage` of a full window (through the socket) | 110-180 ms |
+
+So the PPA and the 2D-DMA could only help with full-window operations; they share the PSRAM
+with the CPU and have no Linux driver. The JPEG decoder would help photos and Motion JPEG
+only; H.264 hardware only encodes.
+
+**MIT-SHM** (images in shared memory) works, also for `user`: a new 480x480 image each frame
+takes about 50-60 ms instead of 110-180 ms. Only programs that call `XShmPutImage()` gain;
+none of the programs in §2.1 shows such images. `patch_esp32p4_shared_va()` puts shared
+memory (System V, tmpfs, memfd) at the same address in every process. At different
+addresses the PSRAM MMU allows only one writer, and each 64 KiB page moved between the
+program and X for every frame (about 80 ms).
+
+Not explained yet: X needs about 20 ms to copy a full window that a program alone copies in
+9 ms, and about as much again to write it to `/dev/fb0`.
+
+Ideas not done, by expected effect: X programs in the
 6 MB of unused flash, QIO flash mode, 40 MHz SD clock, 10 ms key and touch polling.
 
 ## 5. Japanese input in st

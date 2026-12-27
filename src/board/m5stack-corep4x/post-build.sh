@@ -42,7 +42,7 @@ runlevel() {
 }
 runlevel sysinit
 runlevel boot hostname corep4x
-runlevel default syslogd microsd data
+runlevel default syslogd microsd data wifi
 mkdir -p "${target_dir}/data" "${target_dir}/flash" "${target_dir}/home"
 runlevel x11 x11
 runlevel shutdown killprocs

@@ -14,8 +14,8 @@ if [ ! -x "${SD}/usr/bin/Xfbdev" ]; then
 fi
 
 # dev/pts is a separate mount and a plain bind does not carry it; st needs it
-# for openpty().
-for d in dev dev/pts proc sys; do
+# for openpty(). /run has the resolv.conf of the DHCP client.
+for d in dev dev/pts proc sys run; do
 	mkdir -p "${SD}/${d}"
 	if ! mountpoint -q "${SD}/${d}" 2>/dev/null; then
 		mount --bind "/${d}" "${SD}/${d}"

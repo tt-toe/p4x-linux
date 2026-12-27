@@ -8,7 +8,35 @@ import re
 import sys
 
 
+class Path(type(Path())):
+    """A Path that keeps the mtime of unchanged files.
+
+    This script runs before every kernel build. A rewritten
+    arch/riscv/Makefile makes kbuild compile everything again.
+    """
+
+    def write_text(self, data, encoding=None, errors=None, newline=None):
+        return self.write_bytes(data.encode(encoding or "utf-8"))
+
+    def write_bytes(self, data):
+        if self.is_file() and self.read_bytes() == data:
+            return len(data)
+        return super().write_bytes(data)
+
+
 WIRINGS = (
+    (
+        "drivers/net/Kconfig",
+        "CONFIG_ESP_HOSTED_SDIO",
+        "ESP_HOSTED_SDIO_SRC",
+        "endif # NETDEVICES",
+        (
+            '# config ESP_HOSTED_SDIO_SRC: marker of wire-kernel-drivers.py\n'
+            'source "drivers/net/esp-hosted/Kconfig"\n\n'
+        ),
+        "drivers/net/Makefile",
+        "obj-$(CONFIG_ESP_HOSTED_SDIO)\t+= esp-hosted/\n",
+    ),
     (
         "drivers/gpio/Kconfig",
         "CONFIG_GPIO_M5IOE1",
@@ -1376,6 +1404,162 @@ def patch_esp32p4_clkrst_lock(linux_dir: Path) -> None:
         dsi.write_text(text, encoding="utf-8")
 
 
+def patch_slub_tiny_keep_empty(linux_dir: Path) -> None:
+    """Let SLUB_TINY keep one empty slab per cache.
+
+    With 64 KiB pages a slab holds up to about a thousand objects. SLUB_TINY frees
+    a slab as soon as it is empty and links all its objects again at the next
+    allocation, which happened for every small write to a socket. The limit
+    counts the slab itself, so 2 keeps the only slab of a cache.
+    """
+    path = linux_dir / "mm" / "slub.c"
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    new = (
+        "/* corep4x: keep a cache's only slab when it is empty (64 KiB pages). */\n"
+        "#define MIN_PARTIAL 2\n#define MAX_PARTIAL 2\n"
+    )
+    if new in text:
+        return
+    old = "#define MIN_PARTIAL 0\n#define MAX_PARTIAL 0\n"
+    if text.count(old) != 1:
+        raise RuntimeError("mm/slub.c anchor not found: SLUB_TINY MIN_PARTIAL")
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+# Buffers that grow with PAGE_SIZE and take megabytes with 64 KiB pages.
+# (file, old text, new text, number of places)
+SMALL_BUFFER_EDITS = [
+    # 192 requests, each with a table of max_segs entries: 3 MB with 1024.
+    ("drivers/mmc/host/dw_mmc.c",
+     "\t\tmmc->max_segs = host->ring_size;\n",
+     "\t\t/* corep4x: 256 KiB per request; every request holds such a table. */\n"
+     "\t\tmmc->max_segs = min(host->ring_size, 64);\n", 1),
+    ("drivers/mmc/host/dw_mmc.c",
+     "mmc->max_seg_size * host->ring_size;\n",
+     "mmc->max_seg_size * mmc->max_segs;\n", 1),
+    # A reserve of 512 bios with 3 KB of vectors each: 1.6 MB.
+    ("fs/iomap/ioend.c",
+     "4 * (PAGE_SIZE / SECTOR_SIZE)",
+     "4 * (SZ_4K / SECTOR_SIZE) /* corep4x: not PAGE_SIZE */", 1),
+    # Metadata blocks are 8 KiB: do not take a page for each.
+    ("fs/squashfs/cache.c",
+     "entry->data[j] = kmalloc(PAGE_SIZE, GFP_KERNEL);",
+     "entry->data[j] = kmalloc(min_t(size_t, block_size, PAGE_SIZE),\n"
+     "\t\t\t\t\t\t GFP_KERNEL); /* corep4x */", 1),
+    ("fs/squashfs/cache.c",
+     "\t\t\t\t\t\tcache->pages, 0);\n",
+     "\t\t\t\t\t\tcache->pages,\n"
+     "\t\t\t\t\t\tblock_size < PAGE_SIZE ? block_size : 0);\n", 1),
+    ("fs/squashfs/zlib_wrapper.c",
+     "\tstream->avail_out = PAGE_SIZE;\n\tstream->next_out = squashfs_first_page(output);\n",
+     "\t/* corep4x: metadata buffers are smaller than a page. */\n"
+     "\tstream->avail_out = min_t(unsigned int, output->length, PAGE_SIZE);\n"
+     "\tstream->next_out = squashfs_first_page(output);\n", 1),
+    # Hash tables: size them as with 4 KiB pages and take small ones from slab.
+    ("mm/mm_init.c",
+     "\t\tif (unlikely((numentries * bucketsize) < PAGE_SIZE))\n"
+     "\t\t\tnumentries = PAGE_SIZE / bucketsize;\n",
+     "\t\t/* corep4x: at least 4 KiB, not one 64 KiB page. */\n"
+     "\t\tif (unlikely((numentries * bucketsize) < SZ_4K))\n"
+     "\t\t\tnumentries = SZ_4K / bucketsize;\n", 1),
+    ("mm/mm_init.c",
+     "\t\t} else {\n\t\t\t/*\n\t\t\t * If bucketsize is not a power-of-two, we may free\n",
+     "\t\t} else if (size <= PAGE_SIZE / 4) {\n"
+     "\t\t\ttable = kmalloc(size, gfp_flags); /* corep4x: never freed */\n"
+     "\t\t} else {\n\t\t\t/*\n\t\t\t * If bucketsize is not a power-of-two, we may free\n", 1),
+]
+
+
+def patch_small_buffers(linux_dir: Path) -> None:
+    for rel, old, new, count in SMALL_BUFFER_EDITS:
+        path = linux_dir / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if new in text:
+            continue
+        if text.count(old) != count:
+            raise RuntimeError(f"{rel} anchor not found: {old.strip()[:60]}")
+        path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+SHARED_VA_HELPER = """\
+/*
+ * corep4x: put a shared mapping at the address it already has in another
+ * process. The PSRAM MMU is one table for all processes and a page may have a
+ * writable mapping at one address only; at different addresses every change of
+ * the writer costs two cache write-backs and a new MMU entry per 64 KiB page.
+ */
+static bool p4_va_find_shared(struct file *filp, unsigned long pgoff,
+			      unsigned int nr, const unsigned long *mm_used_bm,
+			      const struct esp32p4_mmu_ctx *ctx, unsigned int *out)
+{
+	struct address_space *mapping = filp->f_mapping;
+	struct vm_area_struct *vma;
+	bool found = false;
+
+	/* System V shared memory, tmpfs and memfd. */
+	if (!mapping || !shmem_mapping(mapping))
+		return false;
+
+	i_mmap_lock_read(mapping);
+	vma_interval_tree_foreach(vma, &mapping->i_mmap, pgoff, pgoff + nr - 1) {
+		long delta = (long)pgoff - (long)vma->vm_pgoff;
+		unsigned long start = vma->vm_start + (delta << PAGE_SHIFT);
+		unsigned int s;
+
+		if (!(vma->vm_flags & VM_SHARED) || start < P4_MMU_USER_START ||
+		    start >= P4_MMU_USER_END ||
+		    ((unsigned long)nr << PAGE_SHIFT) > P4_MMU_USER_END - start)
+			continue;
+		s = (start - P4_MMU_USER_START) >> PAGE_SHIFT;
+		if (!p4_va_range_mm_free(mm_used_bm, s, nr) ||
+		    !p4_va_range_mm_free(ctx->va_resv_bm, s, nr))
+			continue;
+		*out = s;
+		found = true;
+		break;
+	}
+	i_mmap_unlock_read(mapping);
+	return found;
+}
+
+"""
+
+
+def patch_esp32p4_shared_va(linux_dir: Path) -> None:
+    """Same user address for a shared mapping in all processes (MIT-SHM)."""
+    path = linux_dir / "arch" / "riscv" / "mm" / "esp32p4_mmu.c"
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    if "p4_va_find_shared" in text:
+        return
+    func = "static unsigned long p4_get_unmapped_area_common("
+    include = "#include <linux/pagemap.h>\n"
+    call = (
+        "\traw_spin_lock_irqsave(&p4_va_lock, irq_flags);\n"
+        "\tif (current->in_execve && filp &&\n"
+    )
+    for anchor in (func, include, call):
+        if text.count(anchor) != 1:
+            raise RuntimeError(f"esp32p4_mmu.c anchor not found: {anchor.strip()[:50]}")
+    text = text.replace(include, include + "#include <linux/shmem_fs.h>\n")
+    text = text.replace(func, SHARED_VA_HELPER + func)
+    text = text.replace(
+        call,
+        "\tif (ctx && !addr && filp && (flags & MAP_SHARED) &&\n"
+        "\t    p4_va_find_shared(filp, pgoff, len_slots, mm_used_bm, ctx, &s)) {\n"
+        "\t\traw_spin_lock_irqsave(&p4_va_lock, irq_flags);\n"
+        "\t\tp4_va_reserve_slots_locked(ctx, s, len_slots);\n"
+        "\t\traw_spin_unlock_irqrestore(&p4_va_lock, irq_flags);\n"
+        "\t\treturn P4_MMU_USER_START + ((unsigned long)s << PAGE_SHIFT);\n"
+        "\t}\n\n" + call)
+    path.write_text(text, encoding="utf-8")
+
+
 def patch_corep4x_dsi_vpad(linux_dir: Path) -> None:
     """Scan COREP4X_LCD_V_PAD black lines after the 480 visible ones.
 
@@ -1624,6 +1808,284 @@ def patch_esp32p4_dsi(linux_dir: Path) -> None:
     p.write_text(text, encoding="utf-8")
 
 
+SHARED_SLOT_HELPERS = """
+/* corep4x: several mmc hosts on one physical slot. See dw_mci_queue_request(). */
+static void dw_mci_shared_select(struct dw_mci_slot *slot)
+{
+	struct dw_mci *host = slot->host;
+	u32 bits = (SDMMC_CLKEN_ENABLE | SDMMC_CLKEN_LOW_PWR) << slot->id;
+	u32 clken = mci_readl(host, CLKENA) & ~bits;
+	u32 shift = dw_mci_divider_shift(slot);
+	u32 div = 0, reg;
+
+	if (host->slot == slot && host->slot_routed)
+		return;
+
+	/*
+	 * No SDMMC_CMD_PRV_DAT_WAIT here: a card that programs its flash holds
+	 * DAT0 low for a long time and does not need the clock for that.
+	 */
+	mci_writel(host, CLKENA, clken);
+	mci_send_cmd(slot, SDMMC_CMD_UPD_CLK, 0);
+	host->drv_data->select_slot(host, slot->index);
+	host->slot = slot;
+	host->slot_routed = true;
+	host->current_speed = slot->clock;
+	if (!slot->clock)
+		return;
+
+	if (host->bus_hz != slot->clock)
+		div = DIV_ROUND_UP(DIV_ROUND_UP(host->bus_hz, slot->clock), 2);
+	reg = mci_readl(host, CLKDIV) & ~(0xff << shift);
+	mci_writel(host, CLKDIV, reg | (div << shift));
+	reg = mci_readl(host, CLKSRC) & ~(0x3 << (slot->id * 2));
+	mci_writel(host, CLKSRC, reg | ((shift / 8) << (slot->id * 2)));
+	mci_send_cmd(slot, SDMMC_CMD_UPD_CLK, 0);
+	reg = mci_readl(host, CTYPE) &
+	      ~((SDMMC_CTYPE_4BIT | SDMMC_CTYPE_8BIT) << slot->id);
+	mci_writel(host, CTYPE, reg | (slot->ctype << slot->id));
+	clken |= SDMMC_CLKEN_ENABLE << slot->id;
+	if (!test_bit(DW_MMC_CARD_NO_LOW_PWR, &slot->flags))
+		clken |= SDMMC_CLKEN_LOW_PWR << slot->id;
+	mci_writel(host, CLKENA, clken);
+	mci_send_cmd(slot, SDMMC_CMD_UPD_CLK, 0);
+}
+
+static void __dw_mci_enable_sdio_irq(struct dw_mci_slot *slot, int enb);
+
+/* Between requests a low DAT1 of an SDIO card is its interrupt. */
+static void dw_mci_sdio_level_check(struct dw_mci_slot *slot)
+{
+	struct dw_mci *host = slot->host;
+
+	if (!host->shared_slot ||
+	    !(mci_readl(host, INTMASK) & SDMMC_INT_SDIO(slot->sdio_id)) ||
+	    host->drv_data->dat_level(host, slot->index, 1) != 0)
+		return;
+	__dw_mci_enable_sdio_irq(slot, 0);
+	sdio_signal_irq(slot->mmc);
+}
+
+/* The controller is idle: listen to the SDIO card. Called with host->lock. */
+static void dw_mci_shared_idle(struct dw_mci *host)
+{
+	unsigned int i;
+
+	if (!host->shared_slot || host->slot->mmc->caps & MMC_CAP_SDIO_IRQ)
+		return;
+	for (i = 0; i < host->num_slots; i++) {
+		struct dw_mci_slot *slot = host->slots[i];
+
+		if (slot && slot->clock && slot->mmc->caps & MMC_CAP_SDIO_IRQ) {
+			dw_mci_shared_select(slot);
+			dw_mci_sdio_level_check(slot);
+			return;
+		}
+	}
+}
+
+"""
+
+
+SDMMC1_SELECT = """
+/*
+ * corep4x: microSD (1 bit) and the Stamp-AddOn C6 (SDIO, 4 bits) share SDMMC
+ * slot 1. Both pin groups stay claimed; only the matrix selectors move, so
+ * dw_mmc can switch between two requests in atomic context. DAT1..DAT3 inputs
+ * always come from the C6 (the card has one data line).
+ */
+static struct p4_pinctrl *p4_sdmmc1_pc;
+
+int esp32p4_sdmmc1_pin_level(unsigned int pin); /* for dw_mmc-pltfm.c */
+int esp32p4_sdmmc1_select(bool sdio);
+
+int esp32p4_sdmmc1_pin_level(unsigned int pin)
+{
+	struct p4_pinctrl *pc = READ_ONCE(p4_sdmmc1_pc);
+
+	if (!pc)
+		return -ENODEV;
+	return !!(readl(pc->gpio + (pin >= 32 ? GPIO_IN1 : GPIO_IN)) &
+		  BIT(pin % 32));
+}
+
+int esp32p4_sdmmc1_select(bool sdio)
+{
+	struct p4_pinctrl *pc = READ_ONCE(p4_sdmmc1_pc);
+	unsigned int i;
+
+	if (!pc)
+		return -ENODEV;
+
+	/* Idle side: CLK driven low, CMD and data released to their pull-ups. */
+	writel(BIT(10), pc->gpio + GPIO_OUT_CLR);
+	writel(BIT(10), pc->gpio + GPIO_ENABLE_SET);
+	writel(BIT(43 - 32), pc->gpio + GPIO_OUT1_CLR);
+	writel(BIT(43 - 32), pc->gpio + GPIO_ENABLE1_SET);
+	if (sdio) {
+		for (i = 0; i < 3; i++)
+			writel(GPIO_OUT_SW_EN | GPIO_OUT_SW, pc->gpio +
+			       GPIO_OUT_SEL(corep4x_sd1bit_pins[i]));
+	} else {
+		for (i = 0; i < ARRAY_SIZE(corep4x_sdmmc1_pins); i++)
+			writel(GPIO_OUT_SW_EN | GPIO_OUT_SW, pc->gpio +
+			       GPIO_OUT_SEL(corep4x_sdmmc1_pins[i]));
+	}
+	for (i = 1; i < 3; i++)
+		writel(GPIO_IN_MATRIX | (sdio ? corep4x_sdmmc1_pins[i] :
+						corep4x_sd1bit_pins[i]),
+		       pc->gpio + GPIO_IN_SEL(sdmmc1_routes[i].in));
+	for (i = 3; i < ARRAY_SIZE(corep4x_sdmmc1_pins); i++)
+		writel(GPIO_IN_MATRIX | corep4x_sdmmc1_pins[i],
+		       pc->gpio + GPIO_IN_SEL(sdmmc1_routes[i].in));
+	if (sdio) {
+		for (i = 0; i < ARRAY_SIZE(corep4x_sdmmc1_pins); i++)
+			writel(sdmmc1_routes[i].out, pc->gpio +
+			       GPIO_OUT_SEL(corep4x_sdmmc1_pins[i]));
+	} else {
+		for (i = 0; i < 3; i++)
+			writel(corep4x_sd1bit_routes[i].out, pc->gpio +
+			       GPIO_OUT_SEL(corep4x_sd1bit_pins[i]));
+	}
+	/* The matrix is written through a posted bus. */
+	readl(pc->gpio + GPIO_OUT_SEL(43));
+	return 0;
+}
+
+"""
+
+
+def patch_sdmmc_shared_slot(linux_dir: Path) -> None:
+    """Two mmc hosts (microSD, Stamp-AddOn C6) on the one SDMMC slot 1.
+
+    Slot 0 has fixed pads that are used for other things on CoreP4X. With
+    ``espressif,shared-slot`` both hosts use the registers of slot 1; the
+    request queue of dw_mmc already serializes them, and before a request of
+    the other host the pins, the divider and the bus width are switched. The
+    idle controller always returns to the SDIO side to see its interrupts.
+    """
+    pin = linux_dir / "drivers/pinctrl/pinctrl-esp32p4-peripheral.c"
+    host_c = linux_dir / "drivers/mmc/host/dw_mmc.c"
+    host_h = linux_dir / "drivers/mmc/host/dw_mmc.h"
+    pltfm = linux_dir / "drivers/mmc/host/dw_mmc-pltfm.c"
+    if not (pin.is_file() and host_c.is_file()):
+        return
+
+    def edit(path: Path, marker: str, subs) -> None:
+        text = path.read_text(encoding="utf-8")
+        if marker in text:
+            return
+        for old, new in subs:
+            if text.count(old) != 1:
+                raise RuntimeError(
+                    f"{path.name} shared-slot anchor ({text.count(old)}x): {old[:70]!r}")
+            text = text.replace(old, new, 1)
+        path.write_text(text, encoding="utf-8")
+
+    gpio_get = "static int p4_gpio_get(struct gpio_chip *gc, unsigned int pin)\n"
+    edit(pin, "esp32p4_sdmmc1_select", (
+        (gpio_get, SDMMC1_SELECT.lstrip("\n") + gpio_get),
+        ("\tpc->gpiochip = (struct gpio_chip) {\n",
+         "\tWRITE_ONCE(p4_sdmmc1_pc, pc);\n"
+         "\tpc->gpiochip = (struct gpio_chip) {\n"),
+    ))
+    edit(host_h, "shared_slot", (
+        ("\tstruct device *(*slot_device)(struct dw_mci *host, unsigned int slot);\n",
+         "\tstruct device *(*slot_device)(struct dw_mci *host, unsigned int slot);\n"
+         "\t/* corep4x: route the shared physical slot; atomic context. */\n"
+         "\tint (*select_slot)(struct dw_mci *host, unsigned int index);\n"
+         "\tint (*dat_level)(struct dw_mci *host, unsigned int index,\n"
+         "\t\t\t unsigned int line);\n"),
+        ("\tu8\t\t\tslot_id;\n",
+         "\tu8\t\t\tslot_id;\n"
+         "\tbool\t\t\tshared_slot; /* all slots[] use registers of slot_id */\n"
+         "\tbool\t\t\tslot_routed; /* host->slot owns the pins */\n"),
+        ("\tint\t\t\tsdio_id;\n};\n",
+         "\tint\t\t\tsdio_id;\n\tunsigned int\t\tindex; /* in host->slots[] */\n};\n"),
+    ))
+    edit(pltfm, "espressif,shared-slot", (
+        ("\tif (!num_slots || num_slots > 2 || slot_id + num_slots > 2)\n",
+         "\thost->shared_slot = num_slots > 1 &&\n"
+         "\t\tof_property_read_bool(host->dev->of_node, \"espressif,shared-slot\");\n"
+         "\tif (!num_slots || num_slots > 2 ||\n"
+         "\t    (!host->shared_slot && slot_id + num_slots > 2))\n"),
+        ("static const struct dw_mci_drv_data esp32p4_drv_data = {\n",
+         "/* pinctrl-esp32p4-peripheral.c; slots[0] is microSD, slots[1] the C6. */\n"
+         "int esp32p4_sdmmc1_select(bool sdio);\n"
+         "int esp32p4_sdmmc1_pin_level(unsigned int pin);\n\n"
+         "static int dw_mci_esp32p4_select_slot(struct dw_mci *host, unsigned int index)\n"
+         "{\n\treturn esp32p4_sdmmc1_select(index == 1);\n}\n\n"
+         "static int dw_mci_esp32p4_dat_level(struct dw_mci *host, unsigned int index,\n"
+         "\t\t\t\t    unsigned int line)\n"
+         "{\n\treturn esp32p4_sdmmc1_pin_level(index == 1 ? 45 + line : 8);\n}\n\n"
+         "static const struct dw_mci_drv_data esp32p4_drv_data = {\n"
+         "\t.select_slot = dw_mci_esp32p4_select_slot,\n"
+         "\t.dat_level = dw_mci_esp32p4_dat_level,\n"),
+    ))
+    setup = "static void dw_mci_set_data_timeout(struct dw_mci *host,\n"
+    edit(host_c, "shared_slot", (
+        (setup, SHARED_SLOT_HELPERS.lstrip("\n") + setup),
+        ("\tif (host->slot != slot) {\n\t\thost->slot = slot;\n",
+         "\tif (host->shared_slot)\n\t\tdw_mci_shared_select(slot);\n"
+         "\telse if (host->slot != slot) {\n\t\thost->slot = slot;\n"),
+        ("\t\twait_event(host->idle_wait, !READ_ONCE(host->mrq));\n",
+         "\t\twait_event(host->idle_wait, !READ_ONCE(host->mrq));\n"
+         "\t\tif (host->shared_slot) {\n"
+         "\t\t\tspin_lock_bh(&host->lock);\n"
+         "\t\t\tdw_mci_shared_select(slot);\n"
+         "\t\t\tspin_unlock_bh(&host->lock);\n\t\t}\n"),
+        ("\t\tregs = mci_readl(slot->host, PWREN);\n\t\tregs &= ~(1 << slot->id);\n",
+         "\t\tif (host->shared_slot)\n\t\t\tbreak;\n"
+         "\t\tregs = mci_readl(slot->host, PWREN);\n\t\tregs &= ~(1 << slot->id);\n"),
+        ("\t\tif (host->state == STATE_IDLE && !list_empty(&host->queue))\n"
+         "\t\t\tdw_mci_start_next(host);\n",
+         "\t\tif (host->state == STATE_IDLE && !list_empty(&host->queue))\n"
+         "\t\t\tdw_mci_start_next(host);\n"
+         "\t\telse if (host->state == STATE_IDLE)\n"
+         "\t\t\tdw_mci_shared_idle(host);\n"),
+        ("\t\telse\n\t\t\thost->state = STATE_IDLE;\n\t}\n\n\tspin_unlock(&host->lock);\n",
+         "\t\telse\n\t\t\thost->state = STATE_IDLE;\n"
+         "\t\tif (host->state == STATE_IDLE)\n\t\t\tdw_mci_shared_idle(host);\n"
+         "\t}\n\n\tspin_unlock(&host->lock);\n"),
+        ("\t__dw_mci_enable_sdio_irq(slot, 1);\n}\n",
+         "\t__dw_mci_enable_sdio_irq(slot, 1);\n"
+         "\t/* The interrupt is an edge: a DAT1 that is low again was missed. */\n"
+         "\tdw_mci_sdio_level_check(slot);\n}\n"),
+        ("\t\t\tif (!slot || !(pending & SDMMC_INT_SDIO(slot->sdio_id)))\n",
+         "\t\t\tif (!slot || !(pending & SDMMC_INT_SDIO(slot->sdio_id)) ||\n"
+         "\t\t\t    (host->shared_slot &&\n"
+         "\t\t\t     !(slot->mmc->caps & MMC_CAP_SDIO_IRQ)))\n"),
+        ("\tif (data->blocks * data->blksz < DW_MCI_DMA_THRESHOLD)\n"
+         "\t\treturn -EINVAL;\n",
+         "\t/*\n"
+         "\t * corep4x: ESP-IDF always uses the IDMAC. The CPU cannot rely on the\n"
+         "\t * FIFO after a DMA transfer: a CMD53 of 4 or 12 bytes hung in PIO mode.\n"
+         "\t */\n"
+         "\tif (data->blocks * data->blksz <\n"
+         "\t    (host->shared_slot ? 4 : DW_MCI_DMA_THRESHOLD))\n"
+         "\t\treturn -EINVAL;\n"),
+        ("\tslot->id = host->slot_id + index;\n",
+         "\tslot->id = host->slot_id + (host->shared_slot ? 0 : index);\n"
+         "\tslot->index = index;\n"),
+        ("\tdw_mci_get_cd(mmc);\n\n\tret = mmc_add_host(mmc);\n",
+         "\t/* The reset sequence of the C6 takes 1.5 s; not in probe. */\n"
+         "\tif (host->shared_slot && mmc->caps & MMC_CAP_SDIO_IRQ)\n"
+         "\t\tmmc->caps2 |= MMC_CAP2_NO_PRESCAN_POWERUP;\n"
+         "\tdw_mci_get_cd(mmc);\n\n\tret = mmc_add_host(mmc);\n"),
+        ("\tunsigned int index = slot->id - host->slot_id;\n",
+         "\tunsigned int index = slot->index;\n"),
+    ))
+    text = host_c.read_text(encoding="utf-8")
+    busy = "\tstatus = mci_readl(slot->host, STATUS);\n"
+    new = ("\tif (slot->host->shared_slot)\n"
+           "\t\treturn slot->host->drv_data->dat_level(slot->host, slot->index, 0) == 0;\n"
+           + busy)
+    if new not in text:
+        if text.count(busy) != 1:
+            raise RuntimeError("dw_mmc.c shared-slot anchor not found: card_busy")
+        host_c.write_text(text.replace(busy, new), encoding="utf-8")
+
+
 def main() -> int:
     if len(sys.argv) not in (2, 3):
         sys.exit("Usage: wire-kernel-drivers.py <linux_src_dir> [dts_path]")
@@ -1632,12 +2094,16 @@ def main() -> int:
 
     patch_pinctrl(linux_dir)
     patch_pinctrl_sd1bit(linux_dir)
+    patch_sdmmc_shared_slot(linux_dir)
     patch_esp32p4fb(linux_dir)
     patch_esp32p4fb_user_mmap_flush(linux_dir)
     patch_esp32p4_mmu_lost_stores(linux_dir)
     patch_esp32p4_flash_cache(linux_dir)
     patch_esp32p4_dsi(linux_dir)
     patch_esp32p4_clkrst_lock(linux_dir)
+    patch_slub_tiny_keep_empty(linux_dir)
+    patch_small_buffers(linux_dir)
+    patch_esp32p4_shared_va(linux_dir)
     patch_corep4x_dsi_vpad(linux_dir)
     patch_esp32p4_rev3(linux_dir)
     patch_esp32p4_smp_rev3(linux_dir)

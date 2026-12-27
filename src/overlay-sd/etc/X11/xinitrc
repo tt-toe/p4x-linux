@@ -8,5 +8,8 @@ export LANG=C.UTF-8
 # Launch suckless st terminal automatically on startup
 st -f "DejaVu Sans Mono:pixelsize=15" &
 
+# dwm shows this at the top right; a touch (or Alt+w) opens xwifi.
+xsetroot -name " Wi-Fi "
+
 # Run suckless dwm as window manager
 exec dwm

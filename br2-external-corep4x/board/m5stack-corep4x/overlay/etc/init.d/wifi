@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="Wi-Fi (and Bluetooth power-on) of the Stamp-AddOn C6"
+command="/usr/sbin/wifid"
+command_background=true
+pidfile="/run/wifid.pid"
+output_log="/run/wifid.log"
+error_log="/run/wifid.log"

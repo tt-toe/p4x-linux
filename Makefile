@@ -16,6 +16,8 @@ check-sync:
 test:
 	$(PYTHON) "$(ROOT)/tests/test-faces3-kbd.py"
 	$(PYTHON) "$(ROOT)/tests/test-skk.py"
+	$(PYTHON) "$(ROOT)/tests/test-wifid.py"
+	$(PYTHON) "$(ROOT)/tests/test-esp-hosted-rx.py"
 
 bootstrap:
 	$(MAKE) -C "$(ROOT)/src" bootstrap
@@ -40,7 +42,7 @@ help:
 		'M5Stack CoreP4X + Faces 3 Linux targets:' \
 		'  make sync        Sync raw sources in src/ into patch-based br2-external-corep4x/' \
 		'  make check-sync  Verify src/ and br2-external-corep4x/ are in sync' \
-		'  make test        Run host unit tests (Faces Keyboard3, Japanese input)' \
+		'  make test        Run host unit tests (Faces Keyboard3, Japanese input, Wi-Fi)' \
 		'  make bootstrap   Fetch Buildroot into src/buildroot for standalone builds' \
 		'  make config      Configure Buildroot with corep4x_defconfig' \
 		'  make linux       Build Linux 6.18 MMU xipImage + CoreP4X DTB' \

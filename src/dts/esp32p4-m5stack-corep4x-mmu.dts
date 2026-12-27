@@ -248,9 +248,8 @@
 	};
 
 	/*
-	 * microSD over bit-bang SPI, about 0.1 MB/s. Off: &sdmmc drives the slot.
-	 * Enable it (and disable &sdmmc's microSD use) only to free SDMMC slot 1
-	 * for a Stamp-AddOn C6 (docs/06).
+	 * microSD over bit-bang SPI, about 0.1 MB/s. Off: &sdmmc drives the slot
+	 * (docs/06).
 	 */
 	spi_sd: spi-fastbb {
 		compatible = "espressif,esp32p4-fastbb-spi";
@@ -555,8 +554,9 @@
 	};
 
 	/*
-	 * microSD: SDMMC slot 1 through the GPIO matrix. Only DAT0 is wired besides
-	 * CLK/CMD/DAT3, so the bus is 1 bit wide.
+	 * Slot 1 through the GPIO matrix, shared by microSD (one data line) and
+	 * the optional Stamp-AddOn C6 (four). dw_mmc switches the pins between
+	 * two requests. reg is the index of the host, not a physical slot.
 	 */
 	sdmmc: mmc@50083000 {
 		compatible = "espressif,esp32p4-dw-mshc";
@@ -568,18 +568,39 @@
 		clock-names = "biu", "ciu";
 		assigned-clocks = <&periphclk ESP32P4_CLK_SDMMC>;
 		assigned-clock-rates = <40000000>;
-		pinctrl-0 = <&pins_sd1bit>;
+		pinctrl-0 = <&pins_sd1bit &pins_sdmmc1>;
 		pinctrl-names = "default";
 		espressif,slot-id = <1>;
-		vmmc-supply = <&vcc_l3b>;
-		cd-gpios = <&m5ioe1 12 GPIO_ACTIVE_LOW>; /* PYG13: PYB_SD_DEC */
-		bus-width = <1>;
-		max-frequency = <20000000>;
-		no-1-8-v;
-		disable-wp;
-		no-mmc;
-		no-sdio;
+		espressif,num-slots = <2>;
+		espressif,shared-slot;
+		#address-cells = <1>;
+		#size-cells = <0>;
 		status = "okay";
+
+		microsd: mmc@1 {
+			reg = <1>;
+			vmmc-supply = <&vcc_l3b>;
+			cd-gpios = <&m5ioe1 12 GPIO_ACTIVE_LOW>; /* PYG13: PYB_SD_DEC */
+			bus-width = <1>;
+			max-frequency = <20000000>;
+			no-1-8-v;
+			disable-wp;
+			no-mmc;
+			no-sdio;
+		};
+
+		stamp_c6: mmc@2 {
+			reg = <2>;
+			vmmc-supply = <&vcc_l3b>;
+			mmc-pwrseq = <&c6_pwrseq>;
+			non-removable;
+			bus-width = <4>;
+			max-frequency = <20000000>;
+			cap-sdio-irq;
+			no-1-8-v;
+			no-mmc;
+			no-sd;
+		};
 	};
 };
 
@@ -590,10 +611,9 @@
 /*
  * physmap-core sizes the window as a power of two rounded *down*
  * (BIT(fls64(size) - 1)), so the 3 MiB slot from esp32p4-16m.dtsi only
- * exposed 2 MiB and a >2 MiB SquashFS failed to mount. Describe 4 MiB;
- * pack-fit.py still limits the image to 3 MiB. The address is a placeholder:
- * pack-fit.py places the rootfs right after the XIP kernel and rewrites this
- * reg in the packed DTB.
+ * exposed 2 MiB and a >2 MiB SquashFS failed to mount. Address and size are
+ * placeholders: pack-fit.py places the rootfs right after the XIP kernel and
+ * rewrites this reg in the packed DTB.
  */
 &{/rootfs@40c00000} {
 	reg = <0x40c00000 0x00400000>;

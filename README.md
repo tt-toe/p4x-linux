@@ -42,7 +42,8 @@ Unverified: RTC, Ethernet and IMU.
 | Storage  | microSD (SDMMC)                                   | ✅     |                                           |
 | Audio    | Playback / recording                              | ✅     |                                           |
 | Network  | Ethernet                                          | 🟡     |                                           |
-| Network  | Wi-Fi / Bluetooth                                 | ⬜     |                                           |
+| Network  | Wi-Fi (Stamp-AddOn C6)                            | 🟡     | `xwifi` / `wifictl`; docs/06 §9          |
+| Network  | Bluetooth LE (Stamp-AddOn C6)                     | 🟡     | `hci0` only, no BlueZ                     |
 | Onboard  | RTC                                               | 🟡     |                                           |
 | Onboard  | IMU                                               | 🟡     |                                           |
 | Onboard  | IR TX/RX                                          | ⬜     |                                           |
@@ -50,7 +51,7 @@ Unverified: RTC, Ethernet and IMU.
 | Power    | Battery level / charging status (`power_supply`)  | ⬜     |                                           |
 | Power    | Suspend / CPU frequency scaling                   | ⬜     |                                           |
 | System   | Firmware updates from Linux                       | ⬜     |                                           |
-| System   | Root filesystem on microSD                        | 🟡     | Planned for the X11 image                 |
+| System   | Root filesystem on microSD                        | ✅     | X11 image (`make sd-image`)                |
 
 ## Prerequisites
 
@@ -128,7 +129,7 @@ GPL-2.0 ([`LICENSE`](./LICENSE)) - Copyright (C) 2026 TTT.
 This project builds upon and references the following projects. Many thanks to their authors:
 
 - **[GrieferPig/esp32-s31-linux](https://github.com/GrieferPig/esp32-s31-linux)**:
-  Used for MMU-flavored Linux on ESP32-P4, Buildroot integration, U-Boot SPL / U-Boot, and the kernel foundation [207].
+  Used for MMU-flavored Linux on ESP32-P4, Buildroot integration, U-Boot SPL / U-Boot, and the kernel foundation.
 - **[tsuyoshi-otake/m5stack-tab5-linux](https://github.com/tsuyoshi-otake/m5stack-tab5-linux)**:
-  Source for porting ESP32-P4 board drivers for M5Stack Tab5, including the keyboard, framebuffer, microSD, and audio drivers [208]. The CLIC adjustments required for SMP are based on [m5stamp-p4-c6-linux](https://github.com/tsuyoshi-otake/m5stamp-p4-c6-linux) [37].
+  Source for porting ESP32-P4 board drivers for M5Stack Tab5, including the keyboard, framebuffer, microSD, and audio drivers. The CLIC adjustments required for SMP are based on [m5stamp-p4-c6-linux](https://github.com/tsuyoshi-otake/m5stamp-p4-c6-linux).
 - Hardware documentation and reference implementations from M5Stack (M5GFX, M5IOE1, M5Faces, M5CoreP4X-UserDemo) and Espressif ESP-IDF.

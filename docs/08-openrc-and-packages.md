@@ -10,7 +10,7 @@ All OpenRC tools are linked into one static binary, `/usr/libexec/rc/rc-multical
 |---|---|---|
 | `sysinit` | none | boot |
 | `boot` | `hostname`, `corep4x` (clock, backlight, audio) | boot |
-| `default` | `syslogd` (`/run/messages`), `microsd`, `data` | `openrc default` (stops X) |
+| `default` | `syslogd` (`/run/messages`), `microsd`, `data`, `wifi` | `openrc default` (stops X) |
 | `x11` | `default` + `x11` | boot, in the background |
 | `shutdown` | `killprocs` | `reboot`, `poweroff` |
 

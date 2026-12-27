@@ -1,0 +1,5 @@
+config BR2_PACKAGE_WIFID
+	bool "wifid (Wi-Fi control for the Stamp-AddOn C6)"
+	help
+	  Daemon and command line tool (wifictl) that make the ESP32-C6
+	  with the ESP-Hosted firmware scan and connect.

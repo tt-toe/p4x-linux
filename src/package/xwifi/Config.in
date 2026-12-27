@@ -1,0 +1,9 @@
+config BR2_PACKAGE_XWIFI
+	bool "xwifi (X11 window for Wi-Fi networks)"
+	depends on BR2_PACKAGE_XORG7
+	select BR2_PACKAGE_XLIB_LIBX11
+	select BR2_PACKAGE_XLIB_LIBXFT
+	select BR2_PACKAGE_FONTCONFIG
+	select BR2_PACKAGE_FREETYPE
+	help
+	  Choose a Wi-Fi network by touch or keyboard. Needs wifid.

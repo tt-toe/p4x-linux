@@ -38,7 +38,7 @@ a = p.parse_args()
 out = a.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 spl_base = a.sram_base + 0x2B000
-fit_off, capacity = 0xF0000, 16 << 20
+fit_off = 0xF0000
 flash_win = 0x40000000
 # Offsets and limits must match board/espressif/esp32p4/psram-handoff.h.
 devices = [
@@ -57,10 +57,12 @@ if not (
 addr, n = struct.unpack_from("<II", spl, 24)
 if addr != spl_base or not 0 < n < 0xB000 or n > len(spl) - 33:
     p.error("SPL segment lies outside its reserved SRAM or ESP image")
-# physmap rounds the MTD window down to a power of two, so the DT always
-# describes 4 MiB; the image itself is limited to the 3 MiB rootfs slot.
-rootfs_node, rootfs_window, rootfs_limit = "/rootfs@40c00000", 0x400000, 0x300000
+# physmap rounds the MTD window down to a power of two, so the DT describes the
+# smallest one that holds the image. The window must end before the writable
+# last 4 MiB of the flash (mtd "config"), or that driver cannot claim them.
+rootfs_node, rootfs_limit, config_off = "/rootfs@40c00000", 0x300000, 0xC00000
 rootfs = a.rootfs.read_bytes()
+rootfs_window = 1 << max(20, (len(rootfs) - 1).bit_length())
 if (
     len(rootfs) < 96
     or len(rootfs) > rootfs_limit
@@ -88,8 +90,11 @@ with tempfile.TemporaryDirectory(dir=out) as td:
         if name == "linux":
             kernel_end = 0x200000 + len(payload)
             rootfs_off = (kernel_end + 0xFFFF) & ~0xFFFF
-            if rootfs_off + rootfs_window > capacity:
-                p.error("no room for the rootfs window after the kernel")
+            if rootfs_off + rootfs_window > config_off:
+                p.error(
+                    f"rootfs window 0x{rootfs_off:x}+0x{rootfs_window:x} "
+                    f"reaches the config partition at 0x{config_off:x}"
+                )
         if name == "dtb":
             (t / "dtb.bin").write_bytes(payload)
             run("fdtput", "-t", "x", t / "dtb.bin", rootfs_node, "reg",

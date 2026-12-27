@@ -24,7 +24,7 @@ stop_post()
 		n=$((n + 1))
 	done
 	# startx-corep4x binds these; the card cannot be unmounted under them.
-	for d in etc/flash home root data bin/busybox dev/pts dev proc sys; do
+	for d in run etc/flash home root data bin/busybox dev/pts dev proc sys; do
 		if mountinfo -q "/mnt/sd/${d}"; then
 			umount "/mnt/sd/${d}"
 		fi

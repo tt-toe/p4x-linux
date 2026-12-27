@@ -96,10 +96,18 @@ CONFIG_SND_SOC_ES7210=y
 CONFIG_SND_SIMPLE_CARD=y
 CONFIG_SND_SOC_SIMPLE_AMPLIFIER=y
 
-# Optional Stamp-AddOn C6 For P4 (SDIO Slot 1)
+# microSD and the optional Stamp-AddOn C6 For P4 (both on SDMMC slot 1)
 CONFIG_MMC_DW=y
 CONFIG_MMC_DW_PLTFM=y
 CONFIG_MMC_PWRSEQ_SIMPLE=y
+
+# Stamp-AddOn C6: Wi-Fi (WPA runs on the C6, no cfg80211) and Bluetooth LE
+CONFIG_ESP_HOSTED_SDIO=y
+CONFIG_BT=y
+# CONFIG_BT_BREDR is not set
+CONFIG_BT_LE=y
+# CONFIG_BT_LE_L2CAP_ECRED is not set
+# CONFIG_BT_DEBUGFS is not set
 
 # exFAT for USB storage
 CONFIG_EXFAT_FS=y
@@ -118,6 +126,11 @@ CONFIG_INPUT_MOUSEDEV=y
 CONFIG_INPUT_MOUSEDEV_SCREEN_X=480
 CONFIG_INPUT_MOUSEDEV_SCREEN_Y=480
 
+# Not on this board. GPT partitions (EFI_PARTITION) stay.
+# CONFIG_EFI is not set
+# CONFIG_I3C is not set
+# CONFIG_COUNTER is not set
+# CONFIG_MQ_IOSCHED_KYBER is not set
 # RAM: 64 KiB pages make every table and buffer expensive on 32 MiB
 CONFIG_LOG_BUF_SHIFT=15
 CONFIG_INET_TABLE_PERTURB_ORDER=8

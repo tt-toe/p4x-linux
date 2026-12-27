@@ -81,6 +81,7 @@ raise if an anchor is missing.
 |---|---|
 | `patch_pinctrl()` | CoreP4X pin groups (I2C0/1, EMAC, I2S0, SDMMC1) |
 | `patch_pinctrl_sd1bit()` | pin group for microSD on SDMMC slot 1 |
+| `patch_sdmmc_shared_slot()` | microSD and Stamp-AddOn C6 take turns on SDMMC slot 1 (see 06 §9.3) |
 | `patch_esp32p4_mmu_lost_stores()` | reading `/proc/PID/cmdline` (`ps`, `pidof`) dropped stores of a process running on the other hart; revoke its writable alias before cache maintenance, and do not invalidate live vmalloc pages |
 | `patch_esp32p4fb()` | framebuffer mmap + periodic dcache write-back |
 | `patch_esp32p4_rev3()` | rev3 cache/irqchip selection, USB Serial/JTAG boot console (`p4usj`) |
@@ -163,7 +164,7 @@ At start-up the SPL prints the previous boot's record (`P4SPL: previous boot cru
 | `0x100000` | 172 KiB | `uboot-p4.bin` | SRAM `0x4FF40000` |
 | `0x1F0000` | 64 KiB | DTB | copied to PSRAM by U-Boot |
 | `0x200000` | up to 10 MiB | `xipImage` | XIP at `0x40200000` |
-| kernel end, 64 KiB aligned | up to 3 MiB | `rootfs.squashfs` | read-only; the DT physmap window is 4 MiB because physmap rounds windows down to a power of two |
+| kernel end, 64 KiB aligned | up to 3 MiB | `rootfs.squashfs` | read-only; the DT physmap window is the next power of two and must end below `0xC00000`: with this kernel the rootfs must stay ≤ 2 MiB (`pack-fit.py` checks) |
 
 The DTB and kernel offsets are shared by `pack-fit.py` and U-Boot's
 `psram-handoff.h`. The rootfs has no fixed slot: `pack-fit.py` puts it on the
@@ -207,7 +208,7 @@ p4x-linux/
 │   ├── dts/                   esp32p4-m5stack-corep4x-mmu.dts
 │   ├── overlay/, overlay-sd/  rootfs overlays
 │   ├── tools/                 host helpers: serial console, file push, partial flash, U-Boot dev build
-│   ├── drivers/               gpio-m5ioe1, m5pm1-pmic, faces3-kbd, cst3530, spi-esp32p4-fastbb, esp32p4-dsi-st7102.h
+│   ├── drivers/               net/esp-hosted, gpio-m5ioe1, m5pm1-pmic, faces3-kbd, cst3530, spi-esp32p4-fastbb, esp32p4-dsi-st7102.h
 │   └── sound/soc/codecs/      es7210.c
 ├── br2-external-corep4x/      generated Buildroot external layer (do not edit by hand)
 │   └── board/m5stack-corep4x/patches/linux/0001..0007-*.patch

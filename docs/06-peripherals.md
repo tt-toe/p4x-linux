@@ -14,6 +14,7 @@ Board drivers, how they are wired, and the constraints to keep. Pins are in
 | `0005-input-touchscreen-cst3530.patch` | `drivers/input/touchscreen/cst3530.c` | `TOUCHSCREEN_CST3530` |
 | `0006-spi-esp32p4-fastbb.patch` | `drivers/spi/spi-esp32p4-fastbb.c` | `SPI_ESP32P4_FASTBB` |
 | `0007-asoc-es7210.patch` | `sound/soc/codecs/es7210.c` | `SND_SOC_ES7210` |
+| `0009-net-esp-hosted.patch` | `drivers/net/esp-hosted/` | `ESP_HOSTED_SDIO` |
 
 SoC-level changes (rev3, SMP, PMP, DMA window, USB PHY, console) are applied
 by `src/scripts/wire-kernel-drivers.py`; see [02](./02-architecture-and-build.md).
@@ -27,8 +28,8 @@ by `src/scripts/wire-kernel-drivers.py`; see [02](./02-architecture-and-build.md
   from Linux, or power off). A card that was put into SPI mode ignores SD commands until
   it loses power; a reset over USB does not cut its power. The log then shows the bus
   speed falling from 400 to 100 kHz and no `new SDHC card`.
-- The bit-bang SPI node `spi_sd` (`spi-esp32p4-fastbb`, about 0.1 MB/s) is kept, disabled,
-  for boards that need slot 1 for the Stamp-AddOn C6.
+- The Stamp-AddOn C6 shares this slot (§9.3).
+- The bit-bang SPI node `spi_sd` (`spi-esp32p4-fastbb`, about 0.1 MB/s) is kept, disabled.
 
 ## 3. RTC (RX8130CE `0x32`)
 
@@ -146,11 +147,61 @@ not switch the rail off when it takes the GPIO. The kernel log shows
 
 Mainline `CONFIG_IIO_ST_LSM6DSX_I2C`, `compatible = "st,lsm6ds3tr-c"` -> IIO accel/gyro.
 
-## 9. Optional Wi-Fi (Stamp-AddOn C6, SDIO slot 1)
+## 9. Wi-Fi and Bluetooth (Stamp-AddOn C6, optional)
 
-Slot 1 now drives the microSD card. To use a C6, disable the microSD setup of `&sdmmc`,
-enable `spi_sd`, and give `&sdmmc` `pinctrl-0 = <&pins_sdmmc1>`, `bus-width = <4>`,
-`mmc-pwrseq = <&c6_pwrseq>`, `non-removable`, `cap-sdio-irq`, `no-mmc` and `no-sd`.
+The module (ESP32-C6-MINI-1) runs ESP-Hosted-MCU, which does everything up to WPA.
+Linux gets `wlan0`, `/dev/esps0` (control messages) and `hci0` (Bluetooth LE). Everything
+else works without the module; `wifictl` then says `no-module`.
 
-`c6_pwrseq` holds the reset GPIO42. No ESP-Hosted Wi-Fi driver is included in the image.
-This setup has not been tested on CoreP4X.
+### 9.1 Use
+
+- X: **touch `Wi-Fi` at the top right, or press Alt+w** (`xwifi`). Choose a network and
+  press Connect. Keys: Up/Down, Enter, `s` scan, `o` other (hidden) network, Esc.
+- Shell (root or a login user): `wifictl`, `wifictl scan`, `wifictl connect SSID -`
+  (asks for the password), `wifictl disconnect`, `wifictl forget SSID`.
+- A network is saved when it has worked, and the strongest saved one is joined at boot and
+  after a lost link. `/etc/wifi.conf` (flash, root only) has the passwords **in clear text**.
+- Open, WPA2 and WPA3 personal networks on 2.4 GHz. No WEP, no 802.1X.
+- Bluetooth: only the kernel's HCI device. BlueZ is too large for this image.
+
+### 9.2 Parts
+
+| Part | Source |
+|---|---|
+| Kernel driver (`ESP_HOSTED_SDIO`) | `src/drivers/net/esp-hosted/`, from esp-hosted-mcu 3.1.0 `host/linux/eh_host_linux_kmod/driver` (GPL-2.0), plus the 2.x format (§9.4) |
+| `wifid`, `wifictl` (one program, flash) | `src/package/wifid/`; service `wifi`; log `/run/wifid.log` |
+| `xwifi` (microSD image) | `src/package/xwifi/` |
+
+`wifid` codes the few RPC messages by hand (`rpc_v2.proto`), runs `udhcpc` and accepts
+commands on the abstract Unix socket `corep4x-wifi`, which also works from the X chroot.
+Clients never get a password back. `tests/test-wifid.py` runs it against a simulated C6.
+
+### 9.3 One SDMMC controller for the card and the C6
+
+Both are on slot 1 of the only SDMMC host. The DT has two children of `&sdmmc` with
+`espressif,shared-slot`; `patch_sdmmc_shared_slot()` in `wire-kernel-drivers.py` moves the
+GPIO matrix to the device whose request is next, so transfers never overlap. Notes:
+
+- After each request the idle controller returns to the C6, because its interrupt is DAT1
+  of the SDIO bus. The level is also checked at each switch, so none is lost while the card
+  owns the slot.
+- All transfers from 4 bytes up use the IDMAC (others: 16). In PIO mode a CMD53 write of
+  4 or 12 bytes hung with the data still in the FIFO.
+
+### 9.4 SDIO format of ESP-Hosted-MCU
+
+- C6 side: the module is sold with ESP-Hosted-MCU 2.x (tested: 2.12.1; the M5Stack demo has
+  the host side of 2.12.9).
+- P4X side: the driver supports the formats of 2.x and 3.x. It reads which one is used from
+  the init event of the C6:
+
+| | 2.x | 3.x |
+|---|---|---|
+| `EH_PRIV_SDIO_BUF_CONFIG` (0x1B) in the init event | no | yes |
+| C6 to host | frames without padding; up to 20 pending, so a read can end inside a frame | 4-byte aligned frames, at most 15,872 bytes |
+| Host to C6 | one frame per transfer and 1536-byte buffer | several frames per transfer |
+| Control messages (RPC), Bluetooth | same | same |
+
+`split_frames()` in `esp_sdio.c` keeps a cut frame for the next read.
+`tests/test-esp-hosted-rx.py` runs that function on random streams of both versions.
+Flow control uses the buffer credits only; the throttle interrupts of 2.x are turned off.
