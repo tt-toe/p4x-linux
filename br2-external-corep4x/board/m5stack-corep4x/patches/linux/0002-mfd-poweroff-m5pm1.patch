@@ -56,7 +56,7 @@ new file mode 100644
 +	if (hi < 0)
 +		return hi;
 +
-+	return ((hi & 0x0f) << 8) | (lo & 0xff);
++	return ((hi & 0xff) << 8) | (lo & 0xff);
 +}
 +
 +static ssize_t vbat_mv_show(struct device *dev, struct device_attribute *attr,

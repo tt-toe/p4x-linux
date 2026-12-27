@@ -43,7 +43,7 @@ static int m5pm1_read_mv12(struct i2c_client *client, u8 reg_lo, u8 reg_hi)
 	if (hi < 0)
 		return hi;
 
-	return ((hi & 0x0f) << 8) | (lo & 0xff);
+	return ((hi & 0xff) << 8) | (lo & 0xff);
 }
 
 static ssize_t vbat_mv_show(struct device *dev, struct device_attribute *attr,

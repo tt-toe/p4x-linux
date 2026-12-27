@@ -96,6 +96,10 @@ raise if an anchor is missing.
 | `patch_corep4x_dsi_vpad()` | send two black lines after the 480 visible ones so extra ST7102 rows repeat black (see 04 §1) |
 | `patch_dwc2_esp32p4_buffer_dma()` | DT `espressif,buffer-dma` selects DWC2 buffer DMA (split transactions for FS/LS devices behind a hub, see 06 §5) |
 | `patch_esp32p4_dsi()` | ST7102 panel profile and rev3 DSI deltas |
+| `patch_esp32p4_cpu_hotplug()` | CPU1 offline/online via LP SRAM WFI parking (`0x50108080`) + IPI doorbell wake, `p4_timer_dying_cpu()`, `IRQCHIP_SKIP_SET_WAKE` |
+| `patch_esp32p4_fb_pm()` | `esp32p4-fb` suspend/resume (ST7102 `0x28`/`0x10` + DSI stop, resume without wiping fb) |
+| `patch_dwc2_esp32p4_pm()` | disable DWC2 IRQ across PHY powerdown and clear stale `GINTSTS_MODEMIS` on `espressif,esp32p4-dwc2` |
+| `patch_dw_mmc_no_async_pm()` | disable async PM on shared-slot `dw_mmc` hosts (`mmc0`/`mmc1`) |
 
 Kconfig/Makefile entries for the drivers under `src/` are added from the
 `WIRINGS` table in the same script.

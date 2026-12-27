@@ -43,7 +43,7 @@ external pull-up.
 - Power-off / restart through `devm_register_sys_off_handler`: write `SYS_CMD (0x0C)` =
   `0xA1` (shutdown) or `0xA2` (reset).
 - Telemetry: `PWR_SRC (0x04)` (0 = 5VIN, 1 = 5VINOUT, 2 = BAT), `VBAT (0x22/0x23)`,
-  `VIN (0x24/0x25)`, `5VINOUT (0x26/0x27)` (mV, 12-bit LE).
+  `VIN (0x24/0x25)`, `5VINOUT (0x26/0x27)` (mV, 16-bit LE).
 - Probe reads `0x00..0x03` to check the link. **Never write `PWR_CFG (0x06)` `LDO_EN`**:
   that can cut the system's own supply.
 
@@ -59,3 +59,40 @@ external pull-up.
 `vcc_audio` is `regulator-always-on`, because ASoC fails with `-ENXIO` if
 ES8311 probes while the rail is off. ES7210 takes `AVDD-supply = <&vcc_audio>`
 so that fw_devlink orders it after the rail.
+
+## 4. Hardware Light Sleep (`src/drivers/soc/esp32p4-pm.c`, `CONFIG_ESP32P4_PM`)
+
+CoreP4X implements Linux `platform_suspend_ops` (`echo mem > /sys/power/state`)
+using ESP32-P4 rev v3.x Clock-Gating Light Sleep:
+
+- **CPU1 hotplug**: offline CPU1 parks in `wfi` inside always-on LP SRAM
+  (`0x50108080`) with only its hardware IPI doorbell enabled, avoiding hardware
+  reset (which faults CPU0 accesses to the peer CLIC window) and Mask-ROM
+  re-entry.
+- **Peripherals**:
+  - `esp32p4-fb` / `esp32p4-dsi`: turns off backlight, sends ST7102 `0x28`
+    (DISPOFF) + `0x10` (SLPIN), and stops DPI/VDMA; on resume restarts DPI/VDMA
+    without clearing the framebuffer (preserving X11/fbcon), sends `0x11`
+    (SLPOUT) + `0x29` (DISPON), and restores backlight.
+  - `cst3530`: acknowledges pending reports on suspend/resume so the active-low
+    touch INT line (`GPIO1` / `LPG1`) returns HIGH before sleep and the wake tap
+    does not click.
+  - `esp-hosted` (`mmc@2`): sets `MMC_PM_KEEP_POWER` (`keep-power-in-suspend;`)
+    and drains in-flight SDIO transfers; shared-slot `dw_mmc` disables async
+    suspend so `mmc0` and `mmc1` never interleave.
+  - `dwc2`: quiesces IRQ 29 across PHY powerdown and clears stale `MODEMIS` on
+    resume.
+- **LP SRAM sleep stub (`0x50109000`, verified by `check-flash-ram.py`)**:
+  flushes L1 D-cache, triggers `PMU_SLEEP_REQ` with `PD_CPU=0`/`PD_TOP=0`/
+  `DCDC_SWITCH_PD_EN=0` and `DCM_MODE=1 | XPD_BIAS=1` in both `HP_ACTIVE` and
+  `HP_SLEEP`, and spins in LP SRAM with zero Flash/PSRAM accesses until PMU
+  signals wakeup or reject.
+- **Wakeup sources & sysfs (`/sys/power/p4_*`)**:
+  - `p4_wakeup_gpio1` (default `1`): wakes on CST3530 touch INT (`GPIO1` / `LPG1`,
+    active-low). Note: `GPIO0` (M5PM1 IRQ) stays low at idle and is not used.
+  - `p4_wakeup_timer_ms` (one-shot): arms the calibrated `LP_TIMER` (`0x50112000`)
+    for automatic Stage 1 -> Stage 2 (M5PM1 L1 Standby) transition by
+    `corep4x-sleepd`.
+  - `p4_sleep_mode`: `0` = ICG clock-gate, `1` = gate PLLs (default), `2` = gate
+    PLLs + XTAL.
+  - `p4_wakeup_cause` (RO): last wakeup source (`gpio1`, `timer`, `reject`, ...).

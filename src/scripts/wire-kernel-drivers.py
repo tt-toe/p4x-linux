@@ -143,6 +143,23 @@ WIRINGS = (
         "sound/soc/codecs/Makefile",
         "obj-$(CONFIG_SND_SOC_ES7210)\t+= es7210.o\n",
     ),
+    (
+        "drivers/soc/Kconfig",
+        "CONFIG_ESP32P4_PM",
+        "ESP32P4_PM",
+        "endmenu",
+        (
+            'config ESP32P4_PM\n'
+            '\tbool "ESP32-P4 rev3 Hardware Light Sleep support (CoreP4X)"\n'
+            '\tdepends on SOC_ESP32P4 && SUSPEND\n'
+            '\thelp\n'
+            '\t  Registers platform_suspend_ops (PM_SUSPEND_MEM) for ESP32-P4\n'
+            '\t  rev3 Clock-Gating Light Sleep via LP SRAM with LP GPIO1 and\n'
+            '\t  LP Timer wakeup.\n\n'
+        ),
+        "drivers/soc/Makefile",
+        "obj-$(CONFIG_ESP32P4_PM)\t+= esp32p4-pm.o\n",
+    ),
 )
 
 
@@ -630,6 +647,7 @@ def patch_esp32p4_smp_rev3(linux_dir: Path) -> None:
         "\t\t       P4_CORE0_WAITI_ICG_EN | P4_CORE1_WAITI_ICG_EN,\n"
         "\t\t       (void __iomem *)P4_CPU_WAITI_CTRL0);\n"
         "\t\t/* The rev3.x ROM may already run CPU1: reset it cleanly. */\n"
+        "\t\twritel(readl(clock) | P4_CORE1_CLK_EN, clock);\n"
         "\t\twritel(readl(reset) | P4_CORE1_RESET, reset);\n"
         "\t\tudelay(10);\n"
         "\t\t/*\n"
@@ -729,6 +747,296 @@ static inline void p4_write_pmpcfg(int word, u32 val)
 	}
 }
 """
+
+
+def patch_esp32p4_cpu_hotplug(linux_dir: Path) -> None:
+    """Enable CPU1 hotplug (offline/online) for CONFIG_HOTPLUG_CPU / CONFIG_SUSPEND.
+
+    On ESP32-P4 XIP SMP, PM_SLEEP_SMP selects HOTPLUG_CPU and requires
+    cpu_ops->cpu_stop / cpu_is_stopped. Instead of holding CPU1 in hardware
+    reset (which faults CPU0 accesses to the peer CLIC window and requires
+    Mask-ROM re-entry), offline CPU1 parks in WFI inside always-on LP SRAM
+    (0x50108080) with only its hardware IPI doorbell enabled, so WFI clock
+    gating (P4_CORE1_WAITI_ICG_EN) and PSRAM self-refresh both work cleanly.
+    """
+    hdr = linux_dir / "include" / "linux" / "irqchip" / "irq-esp-clic-p4.h"
+    if hdr.is_file():
+        text = hdr.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "esp32p4_irq_park_secondary",
+            "int esp32p4_irq_cpu_starting(unsigned int cpu);\n"
+            "#else\n"
+            "static inline int esp32p4_irq_cpu_starting(unsigned int cpu) { return 0; }\n",
+            "int esp32p4_irq_cpu_starting(unsigned int cpu);\n"
+            "#ifdef CONFIG_HOTPLUG_CPU\n"
+            "void __iomem *esp32p4_irq_park_secondary(void);\n"
+            "void esp32p4_irq_wake_secondary(void);\n"
+            "#endif\n"
+            "#else\n"
+            "static inline int esp32p4_irq_cpu_starting(unsigned int cpu) { return 0; }\n"
+            "#ifdef CONFIG_HOTPLUG_CPU\n"
+            "static inline void __iomem *esp32p4_irq_park_secondary(void) { return NULL; }\n"
+            "static inline void esp32p4_irq_wake_secondary(void) {}\n"
+            "#endif\n",
+            "irq-esp-clic-p4.h hotplug helpers")
+        hdr.write_text(text, encoding="utf-8")
+
+    clic = linux_dir / "drivers" / "irqchip" / "irq-esp-clic-p4.c"
+    if clic.is_file():
+        text = clic.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "esp32p4_irq_park_secondary",
+            "static struct fwnode_handle *p4_intc_hwnode(void)\n",
+            "#if defined(CONFIG_SMP) && defined(CONFIG_HOTPLUG_CPU)\n"
+            "void __iomem *esp32p4_irq_park_secondary(void)\n"
+            "{\n"
+            "\tunsigned int hart = csr_read(CSR_MHARTID);\n"
+            "\tunsigned int slot;\n"
+            "\tvoid __iomem *reg;\n\n"
+            "\tif (!p4_clic || !p4_ipi || hart != 1)\n"
+            "\t\treturn NULL;\n"
+            "\tif (esp32p4_clic_rev1)\n"
+            "\t\twritel(0x1f000000, p4_clic + 8);\n"
+            "\telse\n"
+            "\t\tcsr_write(0x347, 0x1f);\n"
+            "\tfor (slot = 0; slot < P4_SLOTS; slot++) {\n"
+            "\t\treg = p4_slot_reg(hart, slot);\n"
+            "\t\twriteb(0, reg + 1);\n"
+            "\t\twriteb(0, reg);\n"
+            "\t}\n"
+            "\twritel(0, p4_ipi + P4_IPI_OFFSET(hart));\n"
+            "\tp4_route(hart, P4_IPI_SOURCE(hart), P4_IPI_SLOT);\n"
+            "\treg = p4_slot_reg(hart, P4_IPI_SLOT);\n"
+            "\twriteb(P4_CLIC_ATTR_M_LEVEL, reg + 2);\n"
+            "\twriteb(0xff, reg + 3);\n"
+            "\twriteb(1, reg + 1);\n"
+            "\treturn p4_ipi + P4_IPI_OFFSET(hart);\n"
+            "}\n\n"
+            "void esp32p4_irq_wake_secondary(void)\n"
+            "{\n"
+            "\tif (!p4_ipi)\n"
+            "\t\treturn;\n"
+            "\twmb();\n"
+            "\twritel(1, p4_ipi + P4_IPI_OFFSET(1));\n"
+            "}\n"
+            "#endif\n\n"
+            "static struct fwnode_handle *p4_intc_hwnode(void)\n",
+            "irq-esp-clic-p4.c park/wake secondary")
+        text = _sub_once(
+            text, "IRQCHIP_SKIP_SET_WAKE",
+            "static struct irq_chip p4_irq_chip = {\n"
+            "\t.name = \"P4-CLIC\",\n",
+            "static struct irq_chip p4_irq_chip = {\n"
+            "\t.name = \"P4-CLIC\",\n"
+            "\t.flags = IRQCHIP_SKIP_SET_WAKE,\n",
+            "irq-esp-clic-p4.c skip set_wake")
+        clic.write_text(text, encoding="utf-8")
+
+    tmr = linux_dir / "drivers" / "clocksource" / "timer-espressif-systimer-p4.c"
+    if tmr.is_file():
+        text = tmr.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "p4_timer_dying_cpu",
+            "static int __init p4_timer_init(struct device_node *node)\n",
+            "static int p4_timer_dying_cpu(unsigned int cpu)\n"
+            "{\n"
+            "\tunsigned int hart = cpuid_to_hartid_map(cpu);\n\n"
+            "\tif (hart > 1)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tdisable_irq_nosync(p4_events[hart].irq);\n"
+            "\tp4_event_shutdown(&p4_events[hart].ce);\n"
+            "\treturn 0;\n"
+            "}\n\n"
+            "static int __init p4_timer_init(struct device_node *node)\n",
+            "systimer dying cpu callback")
+        text = _sub_once(
+            text, "p4_timer_starting_cpu, p4_timer_dying_cpu);",
+            "\tret = cpuhp_setup_state(CPUHP_AP_RISCV_TIMER_STARTING,\n"
+            "\t\t\t\t\"clockevents/esp32p4:starting\",\n"
+            "\t\t\t\tp4_timer_starting_cpu, NULL);\n",
+            "\tret = cpuhp_setup_state(CPUHP_AP_RISCV_TIMER_STARTING,\n"
+            "\t\t\t\t\"clockevents/esp32p4:starting\",\n"
+            "\t\t\t\tp4_timer_starting_cpu, p4_timer_dying_cpu);\n",
+            "systimer register dying callback")
+        tmr.write_text(text, encoding="utf-8")
+
+    smp = linux_dir / "arch" / "riscv" / "kernel" / "esp32p4_smp.c"
+    if smp.is_file():
+        text = smp.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "#include <linux/irqchip/irq-esp-clic-p4.h>",
+            "#include <linux/soc/espressif/esp32p4.h>\n",
+            "#include <linux/soc/espressif/esp32p4.h>\n"
+            "#include <linux/irqchip/irq-esp-clic-p4.h>\n",
+            "esp32p4_smp clic header")
+        text = _sub_once(
+            text, "P4_PARK_LPRAM",
+            "#define P4_SECONDARY_ARGS\t0x50108100u\n",
+            "#define P4_PARK_LPRAM\t\t0x50108080u\n"
+            "#define P4_SECONDARY_ARGS\t0x50108100u\n",
+            "esp32p4_smp park lpram addr")
+        text = _sub_once(
+            text, "writel(readl(clock) | P4_CORE1_CLK_EN, clock);\n\t\twritel(readl(reset)",
+            "\t\t/* The rev3.x ROM may already run CPU1: reset it cleanly. */\n"
+            "\t\twritel(readl(reset) | P4_CORE1_RESET, reset);\n",
+            "\t\t/* The rev3.x ROM may already run CPU1: reset it cleanly. */\n"
+            "\t\twritel(readl(clock) | P4_CORE1_CLK_EN, clock);\n"
+            "\t\twritel(readl(reset) | P4_CORE1_RESET, reset);\n",
+            "re-enable CPU1 clock before L1 ICache invalidate")
+        text = _sub_once(
+            text, '.pushsection .text,\\"ax\\"',
+            'asm(".pushsection .init.text,\\"ax\\"\\n"',
+            'asm(".pushsection .text,\\"ax\\"\\n"',
+            "esp32p4_secondary_stub to .text")
+        text = _sub_once(
+            text, "static phys_addr_t p4_dram_base;",
+            "\tphys_addr_t base = memblock_start_of_DRAM();\n"
+            "\tphys_addr_t size = memblock_end_of_DRAM() - base;\n",
+            "\tstatic phys_addr_t p4_dram_base;\n"
+            "\tstatic phys_addr_t p4_dram_size;\n"
+            "\tphys_addr_t base, size;\n"
+            "\tif (!p4_dram_size) {\n"
+            "\t\tp4_dram_base = memblock_start_of_DRAM();\n"
+            "\t\tp4_dram_size = memblock_end_of_DRAM() - p4_dram_base;\n"
+            "\t}\n"
+            "\tbase = p4_dram_base;\n"
+            "\tsize = p4_dram_size;\n",
+            "cache memblock DRAM bounds for CPU1 hotplug")
+        text = _sub_once(
+            text, "if (readl(args + 12) == 1)",
+            "\tif (hart != 1 || !len || len > P4_SECONDARY_ARGS - P4_SECONDARY_LPRAM ||\n"
+            "\t    base != 0x48000000 || (size != SZ_16M && size != SZ_32M && size != SZ_64M))\n"
+            "\t\treturn -EINVAL;\n",
+            "\tif (hart != 1 || !len || len > P4_PARK_LPRAM - P4_SECONDARY_LPRAM ||\n"
+            "\t    base != 0x48000000 || (size != SZ_16M && size != SZ_32M && size != SZ_64M))\n"
+            "\t\treturn -EINVAL;\n\n"
+            "#ifdef CONFIG_HOTPLUG_CPU\n"
+            "\t/* Hotplug re-online: wake CPU1 parked in LP SRAM WFI via IPI. */\n"
+            "\tif (readl(args + 12) == 1) {\n"
+            "\t\twritel(1, args + 16);\n"
+            "\t\tasm volatile(\"fence iorw, iorw\" ::: \"memory\");\n"
+            "\t\tesp32p4_irq_wake_secondary();\n"
+            "\t\treturn readl_poll_timeout_atomic(args + 12, status,\n"
+            "\t\t\t\t\t\t status == 0, 1, 100000);\n"
+            "\t}\n"
+            "#endif\n",
+            "esp32p4_boot_secondary LP SRAM wake path")
+        text = _sub_once(
+            text, "writel(0, args + 12);",
+            "\twritel(0, args + 8);\n",
+            "\twritel(0, args + 8);\n"
+            "\twritel(0, args + 12);\n"
+            "\twritel(0, args + 16);\n",
+            "esp32p4_boot_secondary init park args")
+        if "esp32p4_stop_secondary" not in text:
+            text += (
+                "\n#ifdef CONFIG_HOTPLUG_CPU\n"
+                "extern const u8 esp32p4_park_stub[];\n"
+                "extern const u8 esp32p4_park_stub_end[];\n\n"
+                "asm(\".pushsection .text,\\\"ax\\\"\\n\"\n"
+                "    \".balign 4\\n\"\n"
+                "    \".global esp32p4_park_stub, esp32p4_park_stub_end\\n\"\n"
+                "    \"esp32p4_park_stub:\\n\"\n"
+                "    \"sw zero, 0(a1)\\n\"\n"
+                "    \"li t0, 1\\n\"\n"
+                "    \"sw t0, 12(a0)\\n\"\n"
+                "    \"fence iorw, iorw\\n\"\n"
+                "    \"1: wfi\\n\"\n"
+                "    \"lw t1, 16(a0)\\n\"\n"
+                "    \"bnez t1, 2f\\n\"\n"
+                "    \"sw zero, 0(a1)\\n\"\n"
+                "    \"fence iorw, iorw\\n\"\n"
+                "    \"j 1b\\n\"\n"
+                "    \"2: sw zero, 16(a0)\\n\"\n"
+                "    \"sw zero, 0(a1)\\n\"\n"
+                "    \"sw zero, 12(a0)\\n\"\n"
+                "    \"fence iorw, iorw\\n\"\n"
+                "    \"fence.i\\n\"\n"
+                "    \"jr a2\\n\"\n"
+                "    \"esp32p4_park_stub_end:\\n\"\n"
+                "    \".popsection\\n\");\n\n"
+                "void esp32p4_stop_secondary(void)\n"
+                "{\n"
+                "\tvoid __iomem *park = (void __iomem *)P4_PARK_LPRAM;\n"
+                "\tsize_t len = esp32p4_park_stub_end - esp32p4_park_stub;\n"
+                "\tvoid __iomem *ipi_reg;\n\n"
+                "\tlocal_irq_disable();\n"
+                "\tcsr_write(CSR_IE, 0);\n"
+                "\tipi_reg = esp32p4_irq_park_secondary();\n"
+                "\tif (!ipi_reg || !len || len > P4_SECONDARY_ARGS - P4_PARK_LPRAM) {\n"
+                "\t\tfor (;;)\n"
+                "\t\t\twait_for_interrupt();\n"
+                "\t}\n"
+                "\tmemcpy_toio(park, esp32p4_park_stub, len);\n"
+                "\tasm volatile(\"fence iorw, iorw\\n\\tfence.i\" ::: \"memory\");\n"
+                "\t((void (*)(u32, void __iomem *, void *))P4_PARK_LPRAM)(\n"
+                "\t\tP4_SECONDARY_ARGS, ipi_reg, esp32p4_secondary_start);\n"
+                "\tfor (;;)\n"
+                "\t\twait_for_interrupt();\n"
+                "}\n\n"
+                "int esp32p4_is_secondary_stopped(unsigned int cpu)\n"
+                "{\n"
+                "\tvoid __iomem *args = (void __iomem *)P4_SECONDARY_ARGS;\n"
+                "\tu32 status;\n\n"
+                "\tif (cpuid_to_hartid_map(cpu) != 1)\n"
+                "\t\treturn -EINVAL;\n"
+                "\treturn readl_poll_timeout_atomic(args + 12, status, status == 1,\n"
+                "\t\t\t\t\t 10, 200000);\n"
+                "}\n"
+                "#endif\n"
+            )
+        smp.write_text(text, encoding="utf-8")
+
+    ops = linux_dir / "arch" / "riscv" / "kernel" / "cpu_ops_spinwait.c"
+    if ops.is_file():
+        text = ops.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "esp32p4_stop_secondary",
+            "#ifdef CONFIG_ESP32P4_XIP\n"
+            "extern int esp32p4_boot_secondary(unsigned int hart);\n"
+            "#endif\n",
+            "#ifdef CONFIG_ESP32P4_XIP\n"
+            "extern int esp32p4_boot_secondary(unsigned int hart);\n"
+            "#ifdef CONFIG_HOTPLUG_CPU\n"
+            "extern void esp32p4_stop_secondary(void);\n"
+            "extern int esp32p4_is_secondary_stopped(unsigned int cpu);\n"
+            "#endif\n"
+            "#endif\n",
+            "cpu_ops_spinwait externs")
+        text = _sub_once(
+            text, ".cpu_stop\t= esp32p4_stop_secondary",
+            "const struct cpu_operations cpu_ops_spinwait = {\n"
+            "\t.cpu_start\t= spinwait_cpu_start,\n"
+            "};\n",
+            "const struct cpu_operations cpu_ops_spinwait = {\n"
+            "\t.cpu_start\t= spinwait_cpu_start,\n"
+            "#if defined(CONFIG_HOTPLUG_CPU) && defined(CONFIG_ESP32P4_XIP)\n"
+            "\t.cpu_stop\t= esp32p4_stop_secondary,\n"
+            "\t.cpu_is_stopped\t= esp32p4_is_secondary_stopped,\n"
+            "#endif\n"
+            "};\n",
+            "cpu_ops_spinwait hotplug callbacks")
+        ops.write_text(text, encoding="utf-8")
+
+    cf = linux_dir / "arch" / "riscv" / "mm" / "cacheflush.c"
+    if cf.is_file():
+        text = cf.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "/* CPU1 invalidates full L1I on hotplug online */",
+            "\tBUILD_BUG_ON(IS_ENABLED(CONFIG_HOTPLUG_CPU));\n",
+            "\t/* CPU1 invalidates full L1I on hotplug online */\n",
+            "cacheflush allow HOTPLUG_CPU")
+        cf.write_text(text, encoding="utf-8")
+
+    se = linux_dir / "arch" / "riscv" / "kernel" / "suspend_entry.S"
+    if se.is_file():
+        text = se.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "!defined(CONFIG_ESP32P4_MMU)",
+            "#ifdef CONFIG_MMU\n#ifdef CONFIG_SOC_ESP32S31\n",
+            "#if defined(CONFIG_MMU) && !defined(CONFIG_ESP32P4_MMU)\n#ifdef CONFIG_SOC_ESP32S31\n",
+            "suspend_entry skip relocate_enable_mmu on ESP32-P4 MMU")
+        se.write_text(text, encoding="utf-8")
 
 
 def patch_esp32p4_pmp32(linux_dir: Path) -> None:
@@ -1586,13 +1894,168 @@ def patch_corep4x_dsi_vpad(linux_dir: Path) -> None:
          "COREP4X_DPI_VSYNC_BACK, dsi_scan_lines(dsi),", "corep4x vertical timing"),
         ("u64 frame_bytes = (u64)dsi->width * dsi->height * 2;",
          "u64 frame_bytes = (u64)dsi->width * dsi_scan_lines(dsi) * 2;", "vdma frame bytes"),
-        ("size_t bytes = (size_t)dsi->width * dsi->height * 2;\n\n"
-         "\t\tmemset((void *)(uintptr_t)dsi->fb_phys, 0, bytes);",
-         "size_t bytes = (size_t)dsi->width * dsi_scan_lines(dsi) * 2;\n\n"
-         "\t\tmemset((void *)(uintptr_t)dsi->fb_phys, 0, bytes);", "stream-on blank"),
+        ("size_t bytes = (size_t)dsi->width * dsi->height * 2;",
+         "size_t bytes = (size_t)dsi->width * dsi_scan_lines(dsi) * 2;", "stream-on blank"),
     ):
         text = _sub_once(text, new, old, new, what)
     p.write_text(text, encoding="utf-8")
+
+
+def patch_esp32p4_fb_pm(linux_dir: Path) -> None:
+    """Add suspend/resume hooks to esp32p4-dsi and esp32p4-fb (ST7102).
+
+    On suspend: disable backlight (remembering blank state), send ST7102
+    DISPOFF (0x28) + SLPIN (0x10) while LP commands work, and stop DPI/VDMA.
+    On resume: restart DPI/VDMA WITHOUT clearing the framebuffer (preserving
+    X11/fbcon), send ST7102 SLPOUT (0x11) + DISPON (0x29), and restore
+    backlight.
+    """
+    hdr = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4-dsi.h"
+    if hdr.is_file():
+        text = hdr.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "esp32p4_dsi_suspend",
+            "void esp32p4_dsi_destroy(struct esp32p4_dsi *dsi);\n",
+            "int esp32p4_dsi_suspend(struct esp32p4_dsi *dsi);\n"
+            "int esp32p4_dsi_resume(struct esp32p4_dsi *dsi);\n"
+            "void esp32p4_dsi_destroy(struct esp32p4_dsi *dsi);\n",
+            "esp32p4-dsi.h pm prototypes")
+        hdr.write_text(text, encoding="utf-8")
+
+    dsi = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4-dsi.c"
+    if dsi.is_file():
+        text = dsi.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "bool suspended;",
+            "\tbool started;\n"
+            "\tbool fatal;\n",
+            "\tbool started;\n"
+            "\tbool suspended;\n"
+            "\tbool bl_was_off;\n"
+            "\tbool fatal;\n",
+            "esp32p4-dsi.c pm state fields")
+        text = _sub_once(
+            text, "dsi_stream_on_ex(",
+            "static int dsi_stream_on(struct esp32p4_dsi *dsi)\n",
+            "static int dsi_stream_on_ex(struct esp32p4_dsi *dsi, bool clear_fb)\n",
+            "esp32p4-dsi.c dsi_stream_on_ex signature")
+        text = _sub_once(
+            text, "if (clear_fb)\n\t\t\tmemset(",
+            "\t\tmemset((void *)(uintptr_t)dsi->fb_phys, 0, bytes);\n"
+            "\t\tesp32p4_display_cache_writeback((u32)dsi->fb_phys, (u32)bytes);\n",
+            "\t\tif (clear_fb)\n"
+            "\t\t\tmemset((void *)(uintptr_t)dsi->fb_phys, 0, bytes);\n"
+            "\t\tesp32p4_display_cache_writeback((u32)dsi->fb_phys, (u32)bytes);\n",
+            "esp32p4-dsi.c preserve fb on resume")
+        text = _sub_once(
+            text, "ret = dsi_stream_on_ex(dsi, true);",
+            "\tret = dsi_stream_on(dsi);\n",
+            "\tret = dsi_stream_on_ex(dsi, true);\n",
+            "esp32p4-dsi.c start calls dsi_stream_on_ex")
+        text = _sub_once(
+            text, "int esp32p4_dsi_suspend(",
+            "void esp32p4_dsi_destroy(struct esp32p4_dsi *dsi)\n",
+            "int esp32p4_dsi_suspend(struct esp32p4_dsi *dsi)\n"
+            "{\n"
+            "\tif (!dsi || !dsi->hw_ready || dsi->suspended)\n"
+            "\t\treturn 0;\n"
+            "\tif (dsi->backlight) {\n"
+            "\t\tdsi->bl_was_off = backlight_is_blank(dsi->backlight);\n"
+            "\t\tbacklight_disable(dsi->backlight);\n"
+            "\t}\n"
+            "\tif (dsi_is_corep4x(dsi)) {\n"
+            "\t\tdsi_dcs_write(dsi, 0x28, NULL, 0);\t/* DISPOFF */\n"
+            "\t\tmsleep(20);\n"
+            "\t\tdsi_dcs_write(dsi, 0x10, NULL, 0);\t/* SLPIN */\n"
+            "\t\tmsleep(120);\n"
+            "\t}\n"
+            "\tesp32p4_dsi_stop(dsi);\n"
+            "\tdsi->suspended = true;\n"
+            "\treturn 0;\n"
+            "}\n\n"
+            "int esp32p4_dsi_resume(struct esp32p4_dsi *dsi)\n"
+            "{\n"
+            "\tunsigned long flags;\n"
+            "\tint ret;\n\n"
+            "\tif (!dsi || !dsi->hw_ready || !dsi->suspended)\n"
+            "\t\treturn 0;\n"
+            "\tspin_lock_irqsave(&dsi->lock, flags);\n"
+            "\tret = dsi_stream_on_ex(dsi, false);\n"
+            "\tif (!ret)\n"
+            "\t\tdsi->started = true;\n"
+            "\tspin_unlock_irqrestore(&dsi->lock, flags);\n"
+            "\tif (ret)\n"
+            "\t\treturn ret;\n"
+            "\tif (dsi_is_corep4x(dsi)) {\n"
+            "\t\tdsi_dcs_write(dsi, 0x11, NULL, 0);\t/* SLPOUT */\n"
+            "\t\tmsleep(COREP4X_ST7102_SLPOUT_MS);\n"
+            "\t\tdsi_dcs_write(dsi, 0x29, NULL, 0);\t/* DISPON */\n"
+            "\t\tmsleep(COREP4X_ST7102_DISPON_MS);\n"
+            "\t}\n"
+            "\tif (dsi->backlight && !dsi->bl_was_off)\n"
+            "\t\tbacklight_enable(dsi->backlight);\n"
+            "\tdsi->suspended = false;\n"
+            "\treturn 0;\n"
+            "}\n\n"
+            "void esp32p4_dsi_destroy(struct esp32p4_dsi *dsi)\n",
+            "esp32p4-dsi.c suspend/resume")
+        dsi.write_text(text, encoding="utf-8")
+
+    fb = linux_dir / "drivers" / "video" / "fbdev" / "esp32p4fb.c"
+    if fb.is_file():
+        text = fb.read_text(encoding="utf-8")
+        text = _sub_once(
+            text, "p4_fb_pm_ops",
+            "static const struct of_device_id p4_fb_match[] = {\n",
+            "static int __maybe_unused p4_fb_suspend(struct device *dev)\n"
+            "{\n"
+            "\tstruct fb_info *info = dev_get_drvdata(dev);\n"
+            "\tstruct p4_fb *fb;\n"
+            "\tunsigned long flags;\n\n"
+            "\tif (!info)\n"
+            "\t\treturn 0;\n"
+            "\tfb = info->par;\n"
+            "\tcancel_delayed_work_sync(&fb->mmap_flush_work);\n"
+            "\traw_spin_lock_irqsave(&fb->service_lock, flags);\n"
+            "\tfb->running = false;\n"
+            "\traw_spin_unlock_irqrestore(&fb->service_lock, flags);\n"
+            "\treturn esp32p4_dsi_suspend(fb->dsi);\n"
+            "}\n\n"
+            "static int __maybe_unused p4_fb_resume(struct device *dev)\n"
+            "{\n"
+            "\tstruct fb_info *info = dev_get_drvdata(dev);\n"
+            "\tstruct p4_fb *fb;\n"
+            "\tunsigned long flags;\n"
+            "\tint ret;\n\n"
+            "\tif (!info)\n"
+            "\t\treturn 0;\n"
+            "\tfb = info->par;\n"
+            "\tret = esp32p4_dsi_resume(fb->dsi);\n"
+            "\tif (ret)\n"
+            "\t\treturn ret;\n"
+            "\traw_spin_lock_irqsave(&fb->service_lock, flags);\n"
+            "\tfb->running = true;\n"
+            "\traw_spin_unlock_irqrestore(&fb->service_lock, flags);\n"
+            "\tif (atomic_read(&fb->mmap_active))\n"
+            "\t\tschedule_delayed_work(&fb->mmap_flush_work, msecs_to_jiffies(50));\n"
+            "\treturn 0;\n"
+            "}\n\n"
+            "static SIMPLE_DEV_PM_OPS(p4_fb_pm_ops, p4_fb_suspend, p4_fb_resume);\n\n"
+            "static const struct of_device_id p4_fb_match[] = {\n",
+            "esp32p4fb.c pm callbacks")
+        text = _sub_once(
+            text, ".pm = &p4_fb_pm_ops,",
+            "\t.driver = {\n"
+            "\t\t.name = \"esp32p4-fb\",\n"
+            "\t\t.of_match_table = p4_fb_match,\n"
+            "\t},\n",
+            "\t.driver = {\n"
+            "\t\t.name = \"esp32p4-fb\",\n"
+            "\t\t.of_match_table = p4_fb_match,\n"
+            "\t\t.pm = &p4_fb_pm_ops,\n"
+            "\t},\n",
+            "esp32p4fb.c attach pm ops")
+        fb.write_text(text, encoding="utf-8")
 
 
 def patch_dwc2_esp32p4_buffer_dma(linux_dir: Path) -> None:
@@ -1623,6 +2086,61 @@ def patch_dwc2_esp32p4_buffer_dma(linux_dir: Path) -> None:
     if old not in text:
         raise RuntimeError("dwc2: esp32p4 descriptor-DMA anchor not found in params.c")
     p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def patch_dwc2_esp32p4_pm(linux_dir: Path) -> None:
+    """Quiesce ESP32-P4 DWC2 IRQ across suspend and clear stale MODEMIS on resume.
+
+    The upstream ESP32-S31 suspend/resume guard in drivers/usb/dwc2/platform.c
+    only matches "espressif,esp32s31-dwc2"; without it on ESP32-P4, powering
+    down the PHY while IRQ 29 is active causes a 100k-IRQ MODEMIS storm on
+    resume ("irq 29: nobody cared").
+    """
+    p = linux_dir / "drivers" / "usb" / "dwc2" / "platform.c"
+    if not p.is_file():
+        return
+    text = p.read_text(encoding="utf-8")
+    if '"espressif,esp32p4-dwc2"' in text:
+        return
+    old = (
+        '\tbool is_esp32s31 = of_device_is_compatible(dev->of_node,\n'
+        '\t\t\t\t\t\t  "espressif,esp32s31-dwc2");\n'
+    )
+    new = (
+        '\tbool is_esp32s31 = of_device_is_compatible(dev->of_node,\n'
+        '\t\t\t\t\t\t  "espressif,esp32s31-dwc2") ||\n'
+        '\t\t\t   of_device_is_compatible(dev->of_node,\n'
+        '\t\t\t\t\t\t  "espressif,esp32p4-dwc2");\n'
+    )
+    if text.count(old) != 2:
+        raise RuntimeError(f"dwc2: platform.c esp32s31 PM anchor expected 2x, got {text.count(old)}x")
+    p.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def patch_dw_mmc_no_async_pm(linux_dir: Path) -> None:
+    """Disable async suspend on shared-slot dw_mmc hosts (mmc0 microSD + mmc1 C6).
+
+    Both hosts share one physical SDMMC controller; concurrent async suspend
+    can interleave CMD/IOS state between mmc0 and mmc1.
+    """
+    p = linux_dir / "drivers" / "mmc" / "host" / "dw_mmc.c"
+    if not p.is_file():
+        return
+    text = p.read_text(encoding="utf-8")
+    text = _sub_once(
+        text, "device_disable_async_suspend(&mmc->class_dev);",
+        "\tret = mmc_add_host(mmc);\n"
+        "\tif (ret)\n"
+        "\t\treturn ret;\n",
+        "\tret = mmc_add_host(mmc);\n"
+        "\tif (ret)\n"
+        "\t\treturn ret;\n"
+        "\tif (host->shared_slot) {\n"
+        "\t\tdevice_disable_async_suspend(dev);\n"
+        "\t\tdevice_disable_async_suspend(&mmc->class_dev);\n"
+        "\t}\n",
+        "dw_mmc disable async suspend on shared slot")
+    p.write_text(text, encoding="utf-8")
 
 
 def patch_esp32p4_dsi(linux_dir: Path) -> None:
@@ -2105,8 +2623,10 @@ def main() -> int:
     patch_small_buffers(linux_dir)
     patch_esp32p4_shared_va(linux_dir)
     patch_corep4x_dsi_vpad(linux_dir)
+    patch_esp32p4_fb_pm(linux_dir)
     patch_esp32p4_rev3(linux_dir)
     patch_esp32p4_smp_rev3(linux_dir)
+    patch_esp32p4_cpu_hotplug(linux_dir)
     patch_esp32p4_pmp32(linux_dir)
     patch_esp32p4_usbphy_rev3(linux_dir)
     patch_esp32p4_ahb_gdma_window(linux_dir)
@@ -2115,6 +2635,8 @@ def main() -> int:
     patch_esp32p4_boot_crumb(linux_dir)
     patch_esp32p4_boot_chime(linux_dir)
     patch_dwc2_esp32p4_buffer_dma(linux_dir)
+    patch_dwc2_esp32p4_pm(linux_dir)
+    patch_dw_mmc_no_async_pm(linux_dir)
 
     for kcfg_rel, cfg_sym, bare_sym, anchor, kcfg_block, mk_rel, mk_line in WIRINGS:
         kcfg = linux_dir / kcfg_rel

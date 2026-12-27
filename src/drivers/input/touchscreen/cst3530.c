@@ -167,6 +167,7 @@ static int cst3530_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ts->client = client;
+	i2c_set_clientdata(client, ts);
 	ts->reset_gpio = devm_gpiod_get_optional(&client->dev, "reset",
 						 GPIOD_OUT_HIGH);
 	if (IS_ERR(ts->reset_gpio))
@@ -218,6 +219,32 @@ static int cst3530_probe(struct i2c_client *client)
 	return input_register_device(ts->input);
 }
 
+static int __maybe_unused cst3530_suspend(struct device *dev)
+{
+	struct cst3530_ts *ts = dev_get_drvdata(dev);
+
+	/*
+	 * Input polling is frozen by system_freezable_wq. Acknowledge any
+	 * pending report so the active-low touch INT line (LPG1/GPIO1)
+	 * returns HIGH before entering Light Sleep.
+	 */
+	if (ts)
+		cst3530_command(ts, CST3530_CMD_REPORT_DONE);
+	return 0;
+}
+
+static int __maybe_unused cst3530_resume(struct device *dev)
+{
+	struct cst3530_ts *ts = dev_get_drvdata(dev);
+
+	/* Drain the wake-inducing report so tapping to wake does not click. */
+	if (ts)
+		cst3530_command(ts, CST3530_CMD_REPORT_DONE);
+	return 0;
+}
+
+static SIMPLE_DEV_PM_OPS(cst3530_pm_ops, cst3530_suspend, cst3530_resume);
+
 static const struct of_device_id cst3530_of_match[] = {
 	{ .compatible = "hynitron,cst3530" },
 	{ }
@@ -234,6 +261,7 @@ static struct i2c_driver cst3530_driver = {
 	.driver = {
 		.name = "cst3530",
 		.of_match_table = cst3530_of_match,
+		.pm = &cst3530_pm_ops,
 	},
 	.probe = cst3530_probe,
 	.id_table = cst3530_id,

@@ -214,6 +214,29 @@ PATCH_SPECS: tuple[PatchSpec, ...] = (
             for p in sorted((SRC / "drivers/net/esp-hosted").iterdir())
         ),
     ),
+    PatchSpec(
+        patch_name="0010-soc-esp32p4-pm.patch",
+        subject="soc: add ESP32-P4 rev3 Hardware Light Sleep (platform_suspend_ops)",
+        description=(
+            "Implement Clock-Gating Light Sleep for ESP32-P4 rev v3.x on CoreP4X\n"
+            "using an always-on LP SRAM (0x50109000) sleep stub with LP GPIO1\n"
+            "(CST3530 touch INT) and LP Timer wakeup sources.\n"
+        ),
+        new_files=(("drivers/soc/esp32p4-pm.c", "drivers/soc/esp32p4-pm.c"),),
+        kconfig_path="drivers/soc/Kconfig",
+        kconfig_anchor="endmenu",
+        kconfig_addition=(
+            'config ESP32P4_PM\n'
+            '\tbool "ESP32-P4 rev3 Hardware Light Sleep support (CoreP4X)"\n'
+            '\tdepends on SOC_ESP32P4 && SUSPEND\n'
+            '\thelp\n'
+            '\t  Registers platform_suspend_ops (PM_SUSPEND_MEM) for ESP32-P4\n'
+            '\t  rev3 Clock-Gating Light Sleep via LP SRAM with LP GPIO1 and\n'
+            '\t  LP Timer wakeup.\n'
+        ),
+        makefile_path="drivers/soc/Makefile",
+        makefile_addition="obj-$(CONFIG_ESP32P4_PM)\t+= esp32p4-pm.o\n",
+    ),
 )
 
 

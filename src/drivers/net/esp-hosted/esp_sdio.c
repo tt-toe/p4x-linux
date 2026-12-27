@@ -1561,72 +1561,48 @@ static int esp_probe(struct sdio_func *func,
 
 static int esp_suspend(struct device *dev)
 {
-	struct sdio_func *func = NULL;
-	struct esp_sdio_context *context = NULL;
+	struct sdio_func *func;
+	struct esp_sdio_context *context;
+	int ret;
 
-	if (!dev) {
-		esp_info("Failed to inform ESP that host is suspending\n");
-		return -1;
-	}
+	if (!dev)
+		return -EINVAL;
 
 	func = dev_to_sdio_func(dev);
-
-	esp_info("----> Host Suspend\n");
-	msleep(1000);
-
 	context = sdio_get_drvdata(func);
-
-	if (!context) {
-		esp_info("Failed to inform ESP that host is suspending\n");
-		return -1;
-	}
+	if (!context)
+		return 0;
 
 	host_sleep = 1;
+	/* Wait for any in-flight SDIO transaction to finish before suspending. */
+	sdio_claim_host(func);
+	ret = sdio_set_host_pm_flags(func, MMC_PM_KEEP_POWER);
+	sdio_release_host(func);
+	if (ret) {
+		esp_err("Failed to set MMC_PM_KEEP_POWER (%d)\n", ret);
+		host_sleep = 0;
+		return ret;
+	}
 
-	generate_slave_intr(context, BIT(ESP_POWER_SAVE_ON));
-	msleep(10);
-
-	sdio_set_host_pm_flags(func, MMC_PM_KEEP_POWER);
-#if 0
-	/* Enale OOB IRQ and host wake up */
-	enable_irq(SDIO_OOB_IRQ);
-	enable_irq_wake(SDIO_OOB_IRQ);
-#endif
+	esp_info("Host suspended (SDIO keep-power)\n");
 	return 0;
 }
 
 static int esp_resume(struct device *dev)
 {
-	struct sdio_func *func = NULL;
-	struct esp_sdio_context *context = NULL;
+	struct sdio_func *func;
+	struct esp_sdio_context *context;
 
-	if (!dev) {
-		esp_info("Failed to inform ESP that host is awake\n");
-		return -1;
-	}
+	if (!dev)
+		return -EINVAL;
 
 	func = dev_to_sdio_func(dev);
-
-	esp_info("-----> Host Awake\n");
-#if 0
-	/* Host woke up.. Disable OOB IRQ */
-	disable_irq_wake(SDIO_OOB_IRQ);
-	disable_irq(SDIO_OOB_IRQ);
-#endif
-
-
 	context = sdio_get_drvdata(func);
+	if (!context)
+		return 0;
 
-	if (!context) {
-		esp_info("Failed to inform ESP that host is awake\n");
-		return -1;
-	}
-
-	/*     generate_slave_intr(context, BIT(ESP_RESET));*/
-	get_firmware_data(context);
-	msleep(100);
-	generate_slave_intr(context, BIT(ESP_POWER_SAVE_OFF));
 	host_sleep = 0;
+	esp_info("Host resumed\n");
 	return 0;
 }
 

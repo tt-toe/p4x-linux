@@ -507,7 +507,7 @@ static void draw_cat_content(void)
 		} else if (cur_cat == CAT_POWER) {
 			if (i == 0) {
 				sys_fmt_duration(sys_st.sleep1_sec, buf1, sizeof(buf1));
-				draw_kv_row(y, s, "Stage1 ScreenOff", buf1, C_FG);
+				draw_kv_row(y, s, "Stage1 LightSleep", buf1, C_FG);
 			} else if (i == 1) {
 				sys_fmt_duration(sys_st.sleep2_sec, buf1, sizeof(buf1));
 				draw_kv_row(y, s, "Stage2 Standby", buf1, C_FG);
@@ -522,7 +522,7 @@ static void draw_cat_content(void)
 					snprintf(buf1, sizeof(buf1), "Off");
 				draw_kv_row(y, s, "RTC Wake Timer", buf1, C_FG);
 			} else if (i == 4) {
-				draw_kv_row(y, s, "Sleep Now (Stage 1)", "[Screen Off]", C_SEL);
+				draw_kv_row(y, s, "Sleep Now (Stage 1)", "[Light Sleep]", C_SEL);
 			} else if (i == 5) {
 				snprintf(buf2, sizeof(buf2), "%s",
 					 confirm_power == 5 ? "Confirm Standby?" : "[M5PM1 L1]");

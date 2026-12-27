@@ -391,7 +391,7 @@ static void render(void)
 			} else if (cur_cat == CAT_POWER) {
 				if (idx == 0) {
 					sys_fmt_duration(sys_st.sleep1_sec, vbuf, sizeof(vbuf));
-					fmt_lr(line, sizeof(line), "Stg1 ScreenOff", vbuf, rw);
+					fmt_lr(line, sizeof(line), "Stg1 LightSlp", vbuf, rw);
 				} else if (idx == 1) {
 					sys_fmt_duration(sys_st.sleep2_sec, vbuf, sizeof(vbuf));
 					fmt_lr(line, sizeof(line), "Stg2 Standby", vbuf, rw);
@@ -405,7 +405,7 @@ static void render(void)
 						snprintf(vbuf, sizeof(vbuf), "Off");
 					fmt_lr(line, sizeof(line), "RTC Wake Timer", vbuf, rw);
 				} else if (idx == 4) {
-					fmt_lr(line, sizeof(line), "Sleep Now (S1)", "[Off]", rw);
+					fmt_lr(line, sizeof(line), "Sleep Now (S1)", "[Sleep]", rw);
 				} else if (idx == 5) {
 					fmt_lr(line, sizeof(line), "Standby (S2)",
 					       confirm_power == 5 ? "CONFIRM?" : "[L1]", rw);

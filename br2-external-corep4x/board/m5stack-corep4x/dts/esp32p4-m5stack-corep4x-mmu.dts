@@ -594,6 +594,7 @@
 			vmmc-supply = <&vcc_l3b>;
 			mmc-pwrseq = <&c6_pwrseq>;
 			non-removable;
+			keep-power-in-suspend;
 			bus-width = <4>;
 			max-frequency = <20000000>;
 			cap-sdio-irq;

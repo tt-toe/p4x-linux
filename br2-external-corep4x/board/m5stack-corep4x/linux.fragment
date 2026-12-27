@@ -12,11 +12,16 @@ CONFIG_GPIO_M5IOE1=y
 CONFIG_BACKLIGHT_CLASS_DEVICE=y
 CONFIG_BACKLIGHT_PWM=y
 
-# Power management (M5PM1 PMIC & safe shutdown/reboot)
+# Power management (M5PM1 PMIC, CPU hotplug, and Light Sleep suspend)
 CONFIG_MFD_CORE=y
 CONFIG_POWER_RESET=y
 CONFIG_POWER_SUPPLY=y
 CONFIG_MFD_M5PM1=y
+CONFIG_PM=y
+CONFIG_PM_DEBUG=y
+CONFIG_SUSPEND=y
+CONFIG_HOTPLUG_CPU=y
+CONFIG_ESP32P4_PM=y
 
 # Input subsystem: Faces Keyboard3 (A003-V3 Direct mode) & CST3530 Touch
 CONFIG_INPUT=y

@@ -662,7 +662,7 @@ int sys_cycle_sleep1(struct sys_state *s, int dir)
 	if (run_helper(s, "set-conf", "corep4x", "SLEEP1_SEC", v) == 0) {
 		s->sleep1_sec = next;
 		sys_fmt_duration(next, d, sizeof(d));
-		snprintf(s->status, sizeof(s->status), "Stage 1 Screen Off: %s", d);
+		snprintf(s->status, sizeof(s->status), "Stage 1 Light Sleep: %s", d);
 		return 0;
 	}
 	return -1;
@@ -716,7 +716,7 @@ int sys_cycle_wake_rtc(struct sys_state *s, int dir)
 int sys_trigger_sleep1(struct sys_state *s)
 {
 	if (run_helper(s, "sleep1", NULL, NULL, NULL) == 0) {
-		snprintf(s->status, sizeof(s->status), "Entering Stage 1 Screen Off...");
+		snprintf(s->status, sizeof(s->status), "Entering Stage 1 Light Sleep...");
 		return 0;
 	}
 	return -1;

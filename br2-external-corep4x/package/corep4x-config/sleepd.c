@@ -78,6 +78,49 @@ static void write_int(const char *path, int v)
 	fclose(f);
 }
 
+static int is_on_usb_power(void);
+
+static int hw_light_sleep_available(void)
+{
+	return access("/sys/power/p4_wakeup_cause", R_OK) == 0 &&
+	       access("/sys/power/state", W_OK) == 0;
+}
+
+static int enter_hw_light_sleep(int arm_stage2_timer, int *woke_by_timer)
+{
+	int fd;
+	ssize_t n;
+	FILE *f;
+	char cause[64] = "";
+
+	if (woke_by_timer)
+		*woke_by_timer = 0;
+
+	write_int("/sys/power/p4_wakeup_gpio1", 1);
+	if (arm_stage2_timer && cfg_sleep2 > 0 && (cfg_on_usb || !is_on_usb_power()))
+		write_int("/sys/power/p4_wakeup_timer_ms", cfg_sleep2 * 1000);
+	else
+		write_int("/sys/power/p4_wakeup_timer_ms", 0);
+
+	fd = open("/sys/power/state", O_WRONLY);
+	if (fd < 0)
+		return -1;
+	n = write(fd, "mem\n", 4);
+	close(fd);
+	if (n < 3)
+		return -1;
+
+	f = fopen("/sys/power/p4_wakeup_cause", "r");
+	if (f) {
+		if (fgets(cause, sizeof(cause), f) && !strncmp(cause, "timer", 5)) {
+			if (woke_by_timer)
+				*woke_by_timer = 1;
+		}
+		fclose(f);
+	}
+	return 0;
+}
+
 static void load_config(void)
 {
 	FILE *f = fopen("/etc/conf.d/corep4x", "r");
@@ -291,6 +334,8 @@ int main(int argc, char **argv)
 			load_config();
 		}
 		if (g_sleep1_now) {
+			int woke_timer = 0;
+
 			g_sleep1_now = 0;
 			/* Wait briefly for key release / finger lift so we don't immediately wake. */
 			usleep(400000);
@@ -301,9 +346,26 @@ int main(int argc, char **argv)
 				x_sec = xst.st_mtim.tv_sec;
 				x_nsec = xst.st_mtim.tv_nsec;
 			}
-			enter_stage1();
-			stage1_at = now_ms();
-			last_act = stage1_at;
+			if (hw_light_sleep_available() &&
+			    enter_hw_light_sleep(1, &woke_timer) == 0) {
+				if (woke_timer && cfg_sleep2 > 0 &&
+				    (cfg_on_usb || !is_on_usb_power())) {
+					enter_stage2_standby();
+				}
+				for (i = 0; i < nev_fds; i++)
+					while (read(ev_fds[i], evbuf, sizeof(evbuf)) > 0)
+						;
+				if (stat("/run/x11-input", &xst) == 0) {
+					x_sec = xst.st_mtim.tv_sec;
+					x_nsec = xst.st_mtim.tv_nsec;
+				}
+				last_act = now_ms();
+				stage1_at = last_act;
+			} else {
+				enter_stage1();
+				stage1_at = now_ms();
+				last_act = stage1_at;
+			}
 		}
 
 		for (i = 0; i < nev_fds; i++) {
@@ -341,8 +403,33 @@ int main(int argc, char **argv)
 			wake_stage1();
 		} else {
 			if (!stage1 && cfg_sleep1 > 0 && now - last_act >= (long long)cfg_sleep1 * 1000LL) {
-				enter_stage1();
-				stage1_at = now;
+				int woke_timer = 0;
+
+				/*
+				 * Use hardware Light Sleep on battery (or when SLEEP_ON_USB=1).
+				 * On USB with SLEEP_ON_USB=0, fall back to software screen-off
+				 * so SSH and USB-Serial remain responsive.
+				 */
+				if (hw_light_sleep_available() &&
+				    (cfg_on_usb || !is_on_usb_power()) &&
+				    enter_hw_light_sleep(1, &woke_timer) == 0) {
+					if (woke_timer && cfg_sleep2 > 0 &&
+					    (cfg_on_usb || !is_on_usb_power())) {
+						enter_stage2_standby();
+					}
+					for (i = 0; i < nev_fds; i++)
+						while (read(ev_fds[i], evbuf, sizeof(evbuf)) > 0)
+							;
+					if (stat("/run/x11-input", &xst) == 0) {
+						x_sec = xst.st_mtim.tv_sec;
+						x_nsec = xst.st_mtim.tv_nsec;
+					}
+					last_act = now_ms();
+					stage1_at = last_act;
+				} else {
+					enter_stage1();
+					stage1_at = now;
+				}
 			}
 			if (cfg_sleep2 > 0) {
 				long long base = stage1 ? stage1_at : last_act;

@@ -241,7 +241,7 @@ def main() -> int:
             os.write(master, b"6")
             scr_pwr = strip_ansi(read_pty(master, 0.3))
             assert "VBAT:4120mV" in scr_pwr, scr_pwr
-            assert "Stg1 ScreenOff" in scr_pwr, scr_pwr
+            assert "Stg1 LightSlp" in scr_pwr, scr_pwr
             assert "Stg2 Standby" in scr_pwr, scr_pwr
             assert "RTC Wake Timer" in scr_pwr, scr_pwr
 
