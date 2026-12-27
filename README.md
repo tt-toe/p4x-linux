@@ -17,6 +17,10 @@ Verified on hardware:
 - microSD (SDMMC, 1-bit)
 - X11 from microSD with the touch panel as pointer ([docs/07](./docs/07-x11-tinyx-and-microsd.md))
 - Audio playback and recording
+- Wi-Fi & Bluetooth LE via Stamp-AddOn C6 (factory ESP-Hosted 2.x, [docs/06](./docs/06-peripherals.md) §9)
+- SSH / SCP / SFTP in flash (Dropbear + `gesftpserver`)
+- Hardware Light Sleep (`echo mem > /sys/power/state`, touch / timer wake) and M5PM1 Deep Sleep standby ([docs/03](./docs/03-power-and-io-expander.md))
+- 2-pane configuration UI (`config-x11` & `config-tui`) for Wi-Fi, Bluetooth, Display, Audio, System, Services, and Power
 
 Unverified: RTC, Ethernet and IMU.
 
@@ -28,13 +32,13 @@ Unverified: RTC, Ethernet and IMU.
 |----------|---------------------------------------------------|--------|-------------------------------------------|
 | Boot     | ROM -> SPL -> U-Boot -> XIP kernel & flash memory | ✅     | Prebuilt SPL/U-Boot for rev v3.x included |
 | Boot     | Battery operation                                 | ✅     |                                           |
-| CPU      | Dual-core (SMP)                                   | ✅     |                                           |
+| CPU      | Dual-core (SMP)                                   | ✅     | With LP-SRAM CPU1 hotplug for suspend     |
 | Display  | 480x480 framebuffer console                       | ✅     |                                           |
-| Display  | Backlight control (`/sys/class/backlight`)        | 🟡     |                                           |
+| Display  | Backlight control (`/sys/class/backlight`)        | ✅     | Controlled via `config-x11` / `config-tui` |
 | Display  | 2D acceleration (PPA / 2D-DMA)                    | ⬜     |                                           |
-| Display  | X11 boot from microSD                             | ✅     | `openrc x11`                                |
+| Display  | X11 boot from microSD                             | ✅     | `openrc x11`                              |
 | Input    | Faces Keyboard3                                   | ✅     |                                           |
-| Input    | Touchscreen                                       | ✅     |                                           |
+| Input    | Touchscreen                                       | ✅     | Also wakes from Hardware Light Sleep      |
 | Input    | USB keyboard / mouse (HID)                        | ✅     | USB-A operates at Full Speed              |
 | USB      | USB-A host                                        | ✅     |                                           |
 | USB      | USB-C device mode                                 | ⬜     |                                           |
@@ -42,16 +46,18 @@ Unverified: RTC, Ethernet and IMU.
 | Storage  | microSD (SDMMC)                                   | ✅     |                                           |
 | Audio    | Playback / recording                              | ✅     |                                           |
 | Network  | Ethernet                                          | 🟡     |                                           |
-| Network  | Wi-Fi (Stamp-AddOn C6)                            | 🟡     | `xwifi` / `wifictl`; docs/06 §9          |
-| Network  | Bluetooth LE (Stamp-AddOn C6)                     | 🟡     | `hci0` only, no BlueZ                     |
+| Network  | Wi-Fi (Stamp-AddOn C6)                            | ✅     | `config-x11` / `config-tui` / `wifictl`; docs/06 §9 |
+| Network  | Bluetooth LE (Stamp-AddOn C6)                     | ✅     | `hci0` + BLE scan/power in `config-x11` / `config-tui` (no BlueZ; ESP-Hosted 2.x) |
+| Network  | SSH / SCP / SFTP                                  | ✅     | Dropbear + `gesftpserver` in flash, `sftp` on microSD |
 | Onboard  | RTC                                               | 🟡     |                                           |
 | Onboard  | IMU                                               | 🟡     |                                           |
 | Onboard  | IR TX/RX                                          | ⬜     |                                           |
-| Power    | Power-off via M5PM1                               | 🟡     |                                           |
-| Power    | Battery level / charging status (`power_supply`)  | ⬜     |                                           |
-| Power    | Suspend / CPU frequency scaling                   | ⬜     |                                           |
+| Power    | Power-off / Deep Sleep via M5PM1                  | ✅     | `poweroff`, M5PM1 L1 standby              |
+| Power    | Battery voltage / power source telemetry          | 🟡     | M5PM1 sysfs (`vbat_mv`/`vin_mv`/`pwr_src`); no `power_supply` class yet |
+| Power    | Suspend / CPU frequency scaling                   | 🟡     | Hardware Light Sleep (`mem`) ✅; CPU freq scaling ⬜ |
+| System   | Configuration UI (`config-x11` / `config-tui`)    | ✅     | 2-pane 480x480 GUI & TUI                  |
 | System   | Firmware updates from Linux                       | ⬜     |                                           |
-| System   | Root filesystem on microSD                        | ✅     | X11 image (`make sd-image`)                |
+| System   | Root filesystem on microSD                        | ✅     | X11 image (`make sd-image`)               |
 
 ## Prerequisites
 
@@ -113,7 +119,8 @@ To rebuild them from source using the Buildroot toolchain, run `make image` then
   amixer -c0 cset name='ADC MIC1 Capture Volume' 6      # Mic gain 18 dB
   ```
   The root filesystem is a read-only SquashFS. Changes to `/etc` are kept on the flash, and `/root`, `/home` and `/data` are on the microSD card. `/tmp` is RAM (4 MB). See [docs/08](./docs/08-openrc-and-packages.md) §2.
-- **Backlight brightness**: `/sys/class/backlight/backlight/brightness`
+- **Setup / Configuration**: Run `config-tui` from the console/serial prompt, or tap `Config` at the top right in X11 (or press `Alt+w` / `Alt+c`) to open `config-x11`.
+- **Backlight brightness**: `/sys/class/backlight/backlight/brightness` (or Display tab in `config-x11` / `config-tui`)
 
 ## Documentation
 

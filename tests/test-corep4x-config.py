@@ -229,20 +229,30 @@ def main() -> int:
             for ln in screen1.splitlines():
                 assert len(ln) <= 52, f"Line overflow ({len(ln)} > 52): {ln!r}"
 
-            # Switch to Display (key '2'), raise backlight (+10% -> 60%)
+            # Switch to Bluetooth (key '2'), check hci0 status & BLE scan
             os.write(master, b"2")
+            scr_bt = strip_ansi(read_pty(master, 0.3))
+            assert "Bluetooth hci0" in scr_bt, scr_bt
+            assert "Scan BLE" in scr_bt, scr_bt
+            os.write(master, b"s")
+            scr_bt2 = strip_ansi(read_pty(master, 0.5))
+            assert "CoreP4X-BLE-Test" in scr_bt2, scr_bt2
+
+            # Switch to Display (key '3'), raise backlight (+10% -> 60%)
+            os.write(master, b"3")
             scr_disp = strip_ansi(read_pty(master, 0.3))
             assert "Backlight" in scr_disp, scr_disp
             os.write(master, b"l")
             read_pty(master, 0.3)
             assert (root / "sys/class/backlight/backlight/brightness").read_text().strip() == "60"
 
-            # Switch to Power (key '6'), check M5PM1 telemetry & 2-stage sleep items
-            os.write(master, b"6")
+            # Switch to Power (key '7'), check M5PM1 telemetry & sleep items
+            os.write(master, b"7")
             scr_pwr = strip_ansi(read_pty(master, 0.3))
             assert "VBAT:4120mV" in scr_pwr, scr_pwr
-            assert "Stg1 LightSlp" in scr_pwr, scr_pwr
-            assert "Stg2 Standby" in scr_pwr, scr_pwr
+            assert "Light Sleep" in scr_pwr, scr_pwr
+            assert "Deep Sleep" in scr_pwr, scr_pwr
+            assert "Deep Sleep Now" in scr_pwr, scr_pwr
             assert "RTC Wake Timer" in scr_pwr, scr_pwr
 
             # Quit cleanly

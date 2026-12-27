@@ -1,0 +1,68 @@
+Show a watch (hourglass) cursor when the Config button launches config-x11,
+and restore the normal pointer cursor once the new window maps.
+
+--- a/dwm.c
++++ b/dwm.c
+@@ -58,7 +58,7 @@
+ #define TEXTW(X)                (drw_fontset_getwidth(drw, (X)) + lrpad)
+ 
+ /* enums */
+-enum { CurNormal, CurResize, CurMove, CurLast }; /* cursor */
++enum { CurNormal, CurResize, CurMove, CurWatch, CurLast }; /* cursor */
+ enum { SchemeNorm, SchemeSel }; /* color schemes */
+ enum { NetSupported, NetWMName, NetWMState, NetWMCheck,
+        NetWMFullscreen, NetActiveWindow, NetWMWindowType,
+@@ -261,6 +261,7 @@
+ static Atom wmatom[WMLast], netatom[NetLast];
+ static int running = 1;
+ static Cur *cursor[CurLast];
++static int busycursor = 0;
+ static Clr **scheme;
+ static Display *dpy;
+ static Drw *drw;
+@@ -270,6 +271,19 @@
+ /* configuration, allows nested code to access above variables */
+ #include "config.h"
+ 
++static void
++setbusycursor(int busy)
++{
++	Monitor *m;
++	Cursor cur = cursor[busy ? CurWatch : CurNormal]->cursor;
++
++	busycursor = busy;
++	XDefineCursor(dpy, root, cur);
++	for (m = mons; m; m = m->next)
++		XDefineCursor(dpy, m->barwin, cur);
++	XFlush(dpy);
++}
++
+ /* compile-time check if all tags fit into an unsigned int bit array. */
+ struct NumTags { char limitexceeded[LENGTH(tags) > 31 ? -1 : 1]; };
+ 
+@@ -1089,6 +1103,8 @@
+ 	arrange(c->mon);
+ 	XMapWindow(dpy, c->win);
+ 	focus(NULL);
++	if (busycursor)
++		setbusycursor(0);
+ }
+ 
+ void
+@@ -1583,6 +1599,7 @@
+ 	cursor[CurNormal] = drw_cur_create(drw, XC_left_ptr);
+ 	cursor[CurResize] = drw_cur_create(drw, XC_sizing);
+ 	cursor[CurMove] = drw_cur_create(drw, XC_fleur);
++	cursor[CurWatch] = drw_cur_create(drw, XC_watch);
+ 	/* init appearance */
+ 	scheme = ecalloc(LENGTH(colors), sizeof(Clr *));
+ 	for (i = 0; i < LENGTH(colors); i++)
+@@ -1650,6 +1667,8 @@
+ {
+ 	struct sigaction sa;
+ 
++	if (arg->v == configcmd)
++		setbusycursor(1);
+ 	if (arg->v == dmenucmd)
+ 		dmenumon[0] = '0' + selmon->num;
+ 	if (fork() == 0) {

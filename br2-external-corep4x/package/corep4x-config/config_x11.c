@@ -24,13 +24,14 @@
 
 #define LEFT_W 100
 #define ROW_H 36
-#define CAT_H 44
+#define CAT_H 40
 #define BTN_H 40
 #define PAD 6
 #define LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 enum {
 	CAT_WIFI = 0,
+	CAT_BT,
 	CAT_DISPLAY,
 	CAT_AUDIO,
 	CAT_SYSTEM,
@@ -40,7 +41,7 @@ enum {
 };
 
 static const char *const cat_names[NCAT] = {
-	"Wi-Fi", "Display", "Audio", "System", "Services", "Power",
+	"Wi-Fi", "Bluetooth", "Display", "Audio", "System", "Services", "Power",
 };
 
 enum {
@@ -75,8 +76,8 @@ static struct sys_state sys_st;
 
 static int cur_cat = CAT_WIFI;
 static int pane = 1; /* 0 = left categories, 1 = right items */
-static int sel_item[NCAT] = { 0, 0, 0, 0, 0, 0 };
-static int top_item[NCAT] = { 0, 0, 0, 0, 0, 0 };
+static int sel_item[NCAT] = { 0, 0, 0, 0, 0, 0, 0 };
+static int top_item[NCAT] = { 0, 0, 0, 0, 0, 0, 0 };
 static int confirm_power = 0; /* 0=none, 5=standby, 6=reboot, 7=poweroff */
 
 /* Modal text form (in right pane) */
@@ -148,6 +149,7 @@ static int item_count(int cat)
 {
 	switch (cat) {
 	case CAT_WIFI: return wifi.nap;
+	case CAT_BT: return 2 + sys_st.nbt_devs;
 	case CAT_DISPLAY: return 4;
 	case CAT_AUDIO: return 4;
 	case CAT_SYSTEM: return 6;
@@ -165,6 +167,7 @@ static int nbuttons(void)
 		return 2;
 	switch (cur_cat) {
 	case CAT_WIFI: return 4;
+	case CAT_BT: return 3;
 	case CAT_DISPLAY: return 4;
 	case CAT_AUDIO: return 4;
 	case CAT_SYSTEM: return 3;
@@ -191,6 +194,8 @@ static const char *button_label(int i)
 		if (i == 2) return (wifi.sel >= 0 && wifi.sel < wifi.nap &&
 				    wifi.aps[wifi.sel].saved) ? "Forget" : "Other";
 		return "Close";
+	case CAT_BT:
+		return i == 0 ? (sys_st.bt_up ? "Off" : "On") : i == 1 ? "Scan" : "Close";
 	case CAT_DISPLAY:
 		return i == 0 ? "-" : i == 1 ? "+" : i == 2 ? "Act" : "Close";
 	case CAT_AUDIO:
@@ -259,14 +264,26 @@ static void draw_header(void)
 			snprintf(l2, sizeof(l2), "Scanning...");
 		else
 			snprintf(l2, sizeof(l2), "%s", wifi.st_text);
+	} else if (cur_cat == CAT_BT) {
+		if (sys_st.bt_avail) {
+			snprintf(l1, sizeof(l1), "Bluetooth hci0: %s",
+				 sys_st.bt_up ? "ON" : "OFF");
+			c1 = sys_st.bt_up ? C_GOOD : C_DIM;
+			snprintf(l2, sizeof(l2), "%s",
+				 sys_st.status[0] ? sys_st.status : sys_st.bt_addr);
+		} else {
+			snprintf(l1, sizeof(l1), "No Bluetooth adapter");
+			c1 = C_BAD;
+			snprintf(l2, sizeof(l2), "Check Stamp-AddOn C6");
+		}
 	} else if (cur_cat == CAT_POWER) {
 		if (sys_st.pmic_avail) {
 			snprintf(l1, sizeof(l1), "Power: %s", sys_pwr_src_name(sys_st.pwr_src));
 			snprintf(l2, sizeof(l2), "VBAT:%dmV  VIN:%dmV  5V:%dmV",
 				 sys_st.vbat_mv, sys_st.vin_mv, sys_st.v5inout_mv);
 		} else {
-			snprintf(l1, sizeof(l1), "Power & 2-Stage Sleep");
-			snprintf(l2, sizeof(l2), "%s", sys_st.status[0] ? sys_st.status : "M5PM1 standby + screen off");
+			snprintf(l1, sizeof(l1), "Power & Sleep");
+			snprintf(l2, sizeof(l2), "%s", sys_st.status[0] ? sys_st.status : "Light Sleep / Deep Sleep");
 		}
 		if (sys_st.status[0])
 			snprintf(l2, sizeof(l2), "%s", sys_st.status);
@@ -436,7 +453,21 @@ static void draw_cat_content(void)
 	for (i = top; i < total && i < top + n; i++, y += ROW_H) {
 		int s = (i == sel && pane == 1);
 
-		if (cur_cat == CAT_DISPLAY) {
+		if (cur_cat == CAT_BT) {
+			if (i == 0) {
+				draw_kv_row(y, s, "Power",
+					    !sys_st.bt_avail ? "N/A" :
+					    sys_st.bt_up ? "ON" : "OFF",
+					    sys_st.bt_up ? C_GOOD : C_DIM);
+			} else if (i == 1) {
+				draw_kv_row(y, s, "Scan BLE Devices", "[Scan]", C_SEL);
+			} else {
+				const struct bt_dev *d = &sys_st.bt_devs[i - 2];
+				snprintf(buf1, sizeof(buf1), "%d dBm", d->rssi);
+				draw_kv_row(y, s, d->name[0] ? d->name : d->addr, buf1,
+					    d->rssi >= -65 ? C_GOOD : C_FG);
+			}
+		} else if (cur_cat == CAT_DISPLAY) {
 			if (i == 0) {
 				snprintf(buf1, sizeof(buf1), "%d%%", sys_st.bl_pct);
 				draw_bar_row(y, s, "Backlight", sys_st.bl_pct, 100,
@@ -507,12 +538,12 @@ static void draw_cat_content(void)
 		} else if (cur_cat == CAT_POWER) {
 			if (i == 0) {
 				sys_fmt_duration(sys_st.sleep1_sec, buf1, sizeof(buf1));
-				draw_kv_row(y, s, "Stage1 LightSleep", buf1, C_FG);
+				draw_kv_row(y, s, "Light Sleep", buf1, C_FG);
 			} else if (i == 1) {
 				sys_fmt_duration(sys_st.sleep2_sec, buf1, sizeof(buf1));
-				draw_kv_row(y, s, "Stage2 Standby", buf1, C_FG);
+				draw_kv_row(y, s, "Deep Sleep", buf1, C_FG);
 			} else if (i == 2) {
-				draw_kv_row(y, s, "Standby on USB",
+				draw_kv_row(y, s, "Sleep on USB",
 					    sys_st.sleep_on_usb ? "Allow" : "Keep Awake",
 					    sys_st.sleep_on_usb ? C_BAD : C_GOOD);
 			} else if (i == 3) {
@@ -522,11 +553,11 @@ static void draw_cat_content(void)
 					snprintf(buf1, sizeof(buf1), "Off");
 				draw_kv_row(y, s, "RTC Wake Timer", buf1, C_FG);
 			} else if (i == 4) {
-				draw_kv_row(y, s, "Sleep Now (Stage 1)", "[Light Sleep]", C_SEL);
+				draw_kv_row(y, s, "Sleep Now", "[Light Sleep]", C_SEL);
 			} else if (i == 5) {
 				snprintf(buf2, sizeof(buf2), "%s",
-					 confirm_power == 5 ? "Confirm Standby?" : "[M5PM1 L1]");
-				draw_kv_row(y, s, "Standby (Stage 2)", buf2,
+					 confirm_power == 5 ? "Confirm Deep Sleep?" : "[Deep Sleep]");
+				draw_kv_row(y, s, "Deep Sleep Now", buf2,
 					    confirm_power == 5 ? C_BAD : C_SEL);
 			} else if (i == 6) {
 				draw_kv_row(y, s, "Reboot System",
@@ -616,7 +647,10 @@ static void adjust_item(int dir)
 	int sel = sel_item[cur_cat];
 
 	confirm_power = 0;
-	if (cur_cat == CAT_DISPLAY) {
+	if (cur_cat == CAT_BT) {
+		if (sel == 0 && sys_st.bt_avail)
+			sys_bt_set_power(&sys_st, !sys_st.bt_up);
+	} else if (cur_cat == CAT_DISPLAY) {
 		if (sel == 0)
 			sys_set_backlight_pct(&sys_st, sys_st.bl_pct + dir * 10);
 		else if (sel == 1)
@@ -665,6 +699,18 @@ static void activate_item(void)
 			wifi_cmd(&wifi, "connect", a->ssid, NULL);
 		else
 			form_open_wifi(a->ssid);
+	} else if (cur_cat == CAT_BT) {
+		if (sel == 0 && sys_st.bt_avail) {
+			sys_bt_set_power(&sys_st, !sys_st.bt_up);
+		} else if (sel == 1 && sys_st.bt_avail) {
+			snprintf(sys_st.status, sizeof(sys_st.status), "Scanning BLE (3s)...");
+			draw();
+			sys_bt_scan(&sys_st);
+		} else if (sel >= 2 && sel - 2 < sys_st.nbt_devs) {
+			const struct bt_dev *d = &sys_st.bt_devs[sel - 2];
+			snprintf(sys_st.status, sizeof(sys_st.status), "%s (%s %d dBm)",
+				 d->addr, d->addr_type ? "Random" : "Public", d->rssi);
+		}
 	} else if (cur_cat == CAT_DISPLAY) {
 		if (sel == 0)
 			sys_set_backlight_pct(&sys_st, sys_st.bl_pct >= 100 ? 10 : sys_st.bl_pct + 10);
@@ -739,6 +785,14 @@ static int press_button(int i)
 				wifi_cmd(&wifi, "forget", wifi.aps[wifi.sel].ssid, NULL);
 			else
 				form_open_wifi(NULL);
+		} else return 0;
+		break;
+	case CAT_BT:
+		if (i == 0 && sys_st.bt_avail) sys_bt_set_power(&sys_st, !sys_st.bt_up);
+		else if (i == 1 && sys_st.bt_avail) {
+			snprintf(sys_st.status, sizeof(sys_st.status), "Scanning BLE (3s)...");
+			draw();
+			sys_bt_scan(&sys_st);
 		} else return 0;
 		break;
 	case CAT_DISPLAY:
@@ -892,7 +946,7 @@ static int handle_key(XKeyEvent *e)
 		pane = !pane;
 		return 1;
 	}
-	if (k >= XK_1 && k <= XK_6 && !(e->state & (ControlMask | Mod1Mask))) {
+	if (k >= XK_1 && k <= XK_7 && !(e->state & (ControlMask | Mod1Mask))) {
 		select_category((int)(k - XK_1));
 		pane = 1;
 		return 1;

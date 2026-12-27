@@ -8,13 +8,16 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/rtc.h>
+#include <poll.h>
 #include <signal.h>
 #include <sound/asound.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/reboot.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -91,19 +94,21 @@ static int valid_uint(const char *s, int minv, int maxv)
 	return v >= minv && v <= maxv;
 }
 
-static void signal_sleepd(int sig)
+static int signal_sleepd(int sig)
 {
 	char p[160];
 	FILE *f;
 	long pid = 0;
+	int rc = -1;
 
 	snprintf(p, sizeof(p), "%s/run/sleepd.pid", cfg_root());
 	f = fopen(p, "r");
 	if (!f)
-		return;
+		return -1;
 	if (fscanf(f, "%ld", &pid) == 1 && pid > 1)
-		kill((pid_t)pid, sig);
+		rc = kill((pid_t)pid, sig);
 	fclose(f);
+	return rc;
 }
 
 static int update_kv_file(const char *path, const char *key, const char *val)
@@ -390,10 +395,292 @@ static int cmd_init_audio(const char *dac_s, const char *m1_s, const char *m2_s)
 	return 0;
 }
 
+static int cmd_set_backlight(const char *raw_s)
+{
+	char p[160];
+	FILE *f;
+
+	if (!valid_uint(raw_s, 1, 65535))
+		return 1;
+	snprintf(p, sizeof(p), "%s/sys/class/backlight/backlight/brightness", cfg_root());
+	f = fopen(p, "w");
+	if (!f)
+		return 1;
+	if (fprintf(f, "%s\n", raw_s) < 0) {
+		fclose(f);
+		return 1;
+	}
+	return fclose(f) == 0 ? 0 : 1;
+}
+
+static int cmd_set_audio(const char *which, const char *val_s)
+{
+	const char *ctl;
+	int maxv;
+
+	if (!strcmp(which, "dac")) {
+		ctl = "DAC Playback Volume";
+		maxv = 255;
+	} else if (!strcmp(which, "mic1")) {
+		ctl = "ADC MIC1 Capture Volume";
+		maxv = 14;
+	} else if (!strcmp(which, "mic2")) {
+		ctl = "ADC MIC2 Capture Volume";
+		maxv = 14;
+	} else {
+		return 1;
+	}
+	if (!valid_uint(val_s, 0, maxv))
+		return 1;
+	if (cfg_root()[0])
+		return 0;
+	return alsa_set_ctl(ctl, atoi(val_s)) == 0 ? 0 : 1;
+}
+
+/* ---- Direct Linux HCI Bluetooth helpers (no BlueZ needed) ---- */
+
+struct bt_sockaddr_hci {
+	unsigned short hci_family;
+	unsigned short hci_dev;
+	unsigned short hci_channel;
+};
+
+struct bt_hci_filter {
+	uint32_t type_mask;
+	uint32_t event_mask[2];
+	uint16_t opcode;
+};
+
+struct bt_scan_item {
+	uint8_t addr[6];
+	uint8_t addr_type;
+	int rssi;
+	char name[36];
+};
+
+static int cmd_bt_power(const char *onoff)
+{
+	int s, rc;
+
+	if (strcmp(onoff, "on") != 0 && strcmp(onoff, "off") != 0)
+		return 1;
+	if (cfg_root()[0])
+		return 0;
+	s = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* HCI */);
+	if (s < 0)
+		return 1;
+	if (!strcmp(onoff, "on")) {
+		rc = ioctl(s, _IOW('H', 201, int), 0);
+		if (rc < 0 && errno == EALREADY)
+			rc = 0;
+	} else {
+		rc = ioctl(s, _IOW('H', 202, int), 0);
+		if (rc < 0 && errno == EALREADY)
+			rc = 0;
+	}
+	close(s);
+	return rc == 0 ? 0 : 1;
+}
+
+static int hci_send_cmd(int s, uint16_t opcode, const uint8_t *params, uint8_t plen)
+{
+	uint8_t pkt[4 + 255];
+
+	pkt[0] = 0x01; /* HCI_COMMAND_PKT */
+	pkt[1] = (uint8_t)(opcode & 0xff);
+	pkt[2] = (uint8_t)(opcode >> 8);
+	pkt[3] = plen;
+	if (plen && params)
+		memcpy(pkt + 4, params, plen);
+	return write(s, pkt, 4 + plen) == (ssize_t)(4 + plen) ? 0 : -1;
+}
+
+static int cmp_bt_scan(const void *a, const void *b)
+{
+	const struct bt_scan_item *x = a, *y = b;
+
+	return y->rssi - x->rssi;
+}
+
+static void bt_scan_record(struct bt_scan_item *devs, int *ndevs,
+			   const uint8_t *addr, uint8_t addr_type, int rssi,
+			   const uint8_t *ad, int dlen)
+{
+	int i, idx = -1, k;
+
+	for (i = 0; i < *ndevs; i++) {
+		if (!memcmp(devs[i].addr, addr, 6)) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx < 0 && *ndevs < 24) {
+		idx = (*ndevs)++;
+		memset(&devs[idx], 0, sizeof(devs[idx]));
+		memcpy(devs[idx].addr, addr, 6);
+		devs[idx].addr_type = addr_type;
+		devs[idx].rssi = rssi;
+	}
+	if (idx < 0)
+		return;
+	if (rssi > devs[idx].rssi)
+		devs[idx].rssi = rssi;
+	for (k = 0; k + 2 <= dlen; ) {
+		int flen = ad[k];
+
+		if (flen == 0 || k + 1 + flen > dlen)
+			break;
+		if ((ad[k + 1] == 0x09 || (ad[k + 1] == 0x08 && !devs[idx].name[0])) &&
+		    flen > 1) {
+			int m, nl = flen - 1;
+
+			if (nl > (int)sizeof(devs[idx].name) - 1)
+				nl = (int)sizeof(devs[idx].name) - 1;
+			for (m = 0; m < nl; m++) {
+				unsigned char c = ad[k + 2 + m];
+				devs[idx].name[m] = (c >= 32 && c < 127) ? (char)c : '?';
+			}
+			devs[idx].name[nl] = '\0';
+		}
+		k += 1 + flen;
+	}
+}
+
+static int cmd_bt_scan(void)
+{
+	struct bt_sockaddr_hci sa;
+	struct bt_hci_filter flt;
+	struct bt_scan_item devs[24];
+	int ndevs = 0, s, i;
+	/* BT 5.0 Extended Scan (ESP32-C6, 50% duty cycle for Wi-Fi coex) + legacy fallback */
+	uint8_t ev_mask[8] = { 0xff, 0xff, 0xfb, 0xff, 0x07, 0xf8, 0xbf, 0x3d };
+	uint8_t le_mask[8] = { 0xff, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	uint8_t ext_params[8] = { 0x00, 0x00, 0x01, 0x01, 0x60, 0x00, 0x30, 0x00 };
+	uint8_t ext_en[6] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	uint8_t ext_dis[6] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	uint8_t leg_params[7] = { 0x01, 0x60, 0x00, 0x30, 0x00, 0x00, 0x00 };
+	uint8_t leg_en[2] = { 0x01, 0x00 };
+	uint8_t leg_dis[2] = { 0x00, 0x00 };
+	struct timespec t0, now;
+	long long end_ms;
+
+	if (cfg_root()[0]) {
+		printf("AA:BB:CC:DD:EE:01\t-52\t0\tCoreP4X-BLE-Test\n");
+		return 0;
+	}
+
+	s = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* HCI */);
+	if (s < 0)
+		return 1;
+	/* Ensure hci0 is up */
+	if (ioctl(s, _IOW('H', 201, int), 0) < 0 && errno != EALREADY) {
+		close(s);
+		return 1;
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.hci_family = 31;
+	sa.hci_dev = 0;
+	sa.hci_channel = 0;
+	if (bind(s, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+		close(s);
+		return 1;
+	}
+	memset(&flt, 0, sizeof(flt));
+	flt.type_mask = 1u << 4; /* HCI_EVENT_PKT */
+	flt.event_mask[0] = 1u << 0x0e; /* Cmd Complete */
+	flt.event_mask[1] = 1u << (0x3e - 32); /* LE Meta Event */
+	setsockopt(s, 0 /* SOL_HCI */, 2 /* HCI_FILTER */, &flt, sizeof(flt));
+
+	/* Enable LE Meta + Extended Advertising Report events, then start BT 5.0 scan */
+	hci_send_cmd(s, 0x0c01, ev_mask, 8);
+	hci_send_cmd(s, 0x2001, le_mask, 8);
+	hci_send_cmd(s, 0x2042, ext_dis, 6);
+	hci_send_cmd(s, 0x200c, leg_dis, 2);
+	usleep(30000);
+	hci_send_cmd(s, 0x2041, ext_params, 8);
+	hci_send_cmd(s, 0x2042, ext_en, 6);
+	hci_send_cmd(s, 0x200b, leg_params, 7);
+	hci_send_cmd(s, 0x200c, leg_en, 2);
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	end_ms = (long long)t0.tv_sec * 1000LL + t0.tv_nsec / 1000000 + 3000;
+
+	for (;;) {
+		struct pollfd pfd = { .fd = s, .events = POLLIN };
+		uint8_t buf[512];
+		long long rem;
+		ssize_t n;
+
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		rem = end_ms - ((long long)now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+		if (rem <= 0)
+			break;
+		if (poll(&pfd, 1, (int)(rem > 250 ? 250 : rem)) <= 0)
+			continue;
+		n = read(s, buf, sizeof(buf));
+		if (n < 15 || buf[0] != 0x04 || buf[1] != 0x3e)
+			continue;
+
+		if (buf[3] == 0x0d) {
+			/* LE Extended Advertising Report */
+			int num_rep = buf[4];
+			int pos = 5;
+
+			while (num_rep-- > 0 && pos + 24 <= n) {
+				uint8_t addr_type = buf[pos + 2];
+				const uint8_t *addr = &buf[pos + 3];
+				int rssi = (int)(int8_t)buf[pos + 13];
+				int dlen = buf[pos + 23];
+
+				if (pos + 24 + dlen > n)
+					break;
+				bt_scan_record(devs, &ndevs, addr, addr_type, rssi,
+					       &buf[pos + 24], dlen);
+				pos += 24 + dlen;
+			}
+		} else if (buf[3] == 0x02) {
+			/* Legacy LE Advertising Report */
+			int num_rep = buf[4];
+			int pos = 5;
+
+			while (num_rep-- > 0 && pos + 10 <= n) {
+				uint8_t addr_type = buf[pos + 1];
+				const uint8_t *addr = &buf[pos + 2];
+				int dlen = buf[pos + 8];
+				int rssi;
+
+				if (pos + 10 + dlen > n)
+					break;
+				rssi = (int)(int8_t)buf[pos + 9 + dlen];
+				bt_scan_record(devs, &ndevs, addr, addr_type, rssi,
+					       &buf[pos + 9], dlen);
+				pos += 10 + dlen;
+			}
+		}
+	}
+
+	hci_send_cmd(s, 0x2042, ext_dis, 6);
+	hci_send_cmd(s, 0x200c, leg_dis, 2);
+	close(s);
+
+	if (ndevs > 1)
+		qsort(devs, (size_t)ndevs, sizeof(devs[0]), cmp_bt_scan);
+	for (i = 0; i < ndevs; i++) {
+		printf("%02X:%02X:%02X:%02X:%02X:%02X\t%d\t%u\t%s\n",
+		       devs[i].addr[5], devs[i].addr[4], devs[i].addr[3],
+		       devs[i].addr[2], devs[i].addr[1], devs[i].addr[0],
+		       devs[i].rssi, devs[i].addr_type, devs[i].name);
+	}
+	return 0;
+}
+
 static int cmd_sleep1(void)
 {
-	signal_sleepd(SIGUSR1);
-	return 0;
+	if (cfg_root()[0]) {
+		signal_sleepd(SIGUSR1);
+		return 0;
+	}
+	return signal_sleepd(SIGUSR1) == 0 ? 0 : 1;
 }
 
 static int cmd_power(const char *act)
@@ -417,10 +704,8 @@ static int cmd_power(const char *act)
 	}
 	sync();
 	if (!strcmp(act, "reboot"))
-		reboot(RB_AUTOBOOT);
-	else
-		reboot(RB_POWER_OFF);
-	return 0;
+		return reboot(RB_AUTOBOOT) == 0 ? 0 : 1;
+	return reboot(RB_POWER_OFF) == 0 ? 0 : 1;
 }
 
 #ifdef MULTICALL
@@ -432,9 +717,9 @@ int main(int argc, char **argv)
 	if (argc < 2)
 		return 1;
 
-	/* Elevate euid -> uid for child tools like rc-service */
+	/* Elevate euid -> uid/gid for child tools like rc-service and conf writes */
 	if (geteuid() == 0) {
-		if (setuid(0) != 0)
+		if (setgid(0) != 0 || setuid(0) != 0)
 			return 1;
 	}
 
@@ -446,6 +731,14 @@ int main(int argc, char **argv)
 		return cmd_set_time(argv[2]);
 	if (!strcmp(argv[1], "set-conf") && argc == 5)
 		return cmd_set_conf(argv[2], argv[3], argv[4]);
+	if (!strcmp(argv[1], "set-backlight") && argc == 3)
+		return cmd_set_backlight(argv[2]);
+	if (!strcmp(argv[1], "set-audio") && argc == 4)
+		return cmd_set_audio(argv[2], argv[3]);
+	if (!strcmp(argv[1], "bt-power") && argc == 3)
+		return cmd_bt_power(argv[2]);
+	if (!strcmp(argv[1], "bt-scan") && argc == 2)
+		return cmd_bt_scan();
 	if (!strcmp(argv[1], "svc-boot") && argc == 4)
 		return cmd_svc_boot(argv[2], argv[3]);
 	if (!strcmp(argv[1], "svc-action") && argc == 4)

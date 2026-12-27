@@ -864,6 +864,20 @@ static void bluetooth_on(void)
 	struct pb b = { .n = 0 };
 	int s, i;
 
+	if (!opt_dry) {
+		s = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* HCI */);
+		if (s >= 0) {
+			/* Kernel esp-hosted already initialized C6 BT before hci_register_dev;
+			 * try bringing hci0 up directly first. */
+			if (ioctl(s, _IOW('H', 201, int), 0) == 0 || errno == EALREADY) {
+				logmsg("Bluetooth hci0 is up");
+				close(s);
+				return;
+			}
+			close(s);
+		}
+	}
+
 	/* Feature 1 = Bluetooth; command 1 = init, 3 = enable the controller. */
 	pb_int(&b, 1, 1);
 	pb_int(&b, 2, 1);
@@ -877,8 +891,8 @@ static void bluetooth_on(void)
 	s = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* HCI */);
 	if (s < 0)
 		return;
-	/* The kernel's own first attempt came before the controller was on. */
-	usleep(300000);
+	/* Wait for C6 BT controller to finish starting before HCIDEVUP. */
+	usleep(500000);
 	for (i = 0; i < 3; i++)
 		if (!ioctl(s, _IOW('H', 201, int), 0) || errno == EALREADY) {
 			logmsg("Bluetooth hci0 is up");

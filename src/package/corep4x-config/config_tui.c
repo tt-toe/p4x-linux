@@ -23,6 +23,7 @@
 
 enum {
 	CAT_WIFI = 0,
+	CAT_BT,
 	CAT_DISPLAY,
 	CAT_AUDIO,
 	CAT_SYSTEM,
@@ -32,7 +33,7 @@ enum {
 };
 
 static const char *const cat_names[NCAT] = {
-	"Wi-Fi", "Display", "Audio", "System", "Services", "Power",
+	"Wi-Fi", "Bluetooth", "Display", "Audio", "System", "Services", "Power",
 };
 
 enum {
@@ -54,8 +55,8 @@ static struct sys_state sys_st;
 
 static int cur_cat = CAT_WIFI;
 static int pane = 1; /* 0 = categories, 1 = items */
-static int sel_item[NCAT] = { 0, 0, 0, 0, 0, 0 };
-static int top_item[NCAT] = { 0, 0, 0, 0, 0, 0 };
+static int sel_item[NCAT] = { 0, 0, 0, 0, 0, 0, 0 };
+static int top_item[NCAT] = { 0, 0, 0, 0, 0, 0, 0 };
 static int confirm_power = 0;
 
 static int form_mode = FORM_NONE;
@@ -100,6 +101,7 @@ static int item_count(int cat)
 {
 	switch (cat) {
 	case CAT_WIFI: return wifi.nap;
+	case CAT_BT: return 2 + sys_st.nbt_devs;
 	case CAT_DISPLAY: return 4;
 	case CAT_AUDIO: return 4;
 	case CAT_SYSTEM: return 6;
@@ -185,6 +187,15 @@ static void render(void)
 			snprintf(s2, sizeof(s2), "Scanning...");
 		else
 			snprintf(s2, sizeof(s2), "%s", wifi.st_text);
+	} else if (cur_cat == CAT_BT) {
+		if (sys_st.bt_avail) {
+			snprintf(s1, sizeof(s1), "Bluetooth hci0: %s",
+				 sys_st.bt_up ? "ON" : "OFF");
+			snprintf(s2, sizeof(s2), "MAC: %s  s:Scan", sys_st.bt_addr);
+		} else {
+			snprintf(s1, sizeof(s1), "No Bluetooth adapter");
+			snprintf(s2, sizeof(s2), "Check Stamp-AddOn C6");
+		}
 	} else if (cur_cat == CAT_POWER) {
 		if (sys_st.pmic_avail) {
 			snprintf(s1, sizeof(s1), "Src:%s VBAT:%dmV",
@@ -192,8 +203,8 @@ static void render(void)
 			snprintf(s2, sizeof(s2), "VIN:%dmV 5V:%dmV",
 				 sys_st.vin_mv, sys_st.v5inout_mv);
 		} else {
-			snprintf(s1, sizeof(s1), "Power & 2-Stage Sleep");
-			snprintf(s2, sizeof(s2), "Stage1:ScreenOff Stage2:Standby");
+			snprintf(s1, sizeof(s1), "Power & Sleep");
+			snprintf(s2, sizeof(s2), "Light Sleep / Deep Sleep");
 		}
 	} else {
 		snprintf(s1, sizeof(s1), "%s Settings", cat_names[cur_cat]);
@@ -321,6 +332,19 @@ static void render(void)
 					 a->saved ? "+ " : "",
 					 wifi_auth_name(a->auth));
 				fmt_lr(line, sizeof(line), left, vbuf, rw);
+			} else if (cur_cat == CAT_BT) {
+				if (idx == 0) {
+					fmt_lr(line, sizeof(line), "Power",
+					       !sys_st.bt_avail ? "N/A" :
+					       sys_st.bt_up ? "[ON]" : "[OFF]", rw);
+				} else if (idx == 1) {
+					fmt_lr(line, sizeof(line), "Scan BLE (3s)", "[Scan]", rw);
+				} else {
+					const struct bt_dev *d = &sys_st.bt_devs[idx - 2];
+					snprintf(vbuf, sizeof(vbuf), "%ddBm", d->rssi);
+					fmt_lr(line, sizeof(line),
+					       d->name[0] ? d->name : d->addr, vbuf, rw);
+				}
 			} else if (cur_cat == CAT_DISPLAY) {
 				if (idx == 0) {
 					snprintf(vbuf, sizeof(vbuf), "[%3d%%]", sys_st.bl_pct);
@@ -391,12 +415,12 @@ static void render(void)
 			} else if (cur_cat == CAT_POWER) {
 				if (idx == 0) {
 					sys_fmt_duration(sys_st.sleep1_sec, vbuf, sizeof(vbuf));
-					fmt_lr(line, sizeof(line), "Stg1 LightSlp", vbuf, rw);
+					fmt_lr(line, sizeof(line), "Light Sleep", vbuf, rw);
 				} else if (idx == 1) {
 					sys_fmt_duration(sys_st.sleep2_sec, vbuf, sizeof(vbuf));
-					fmt_lr(line, sizeof(line), "Stg2 Standby", vbuf, rw);
+					fmt_lr(line, sizeof(line), "Deep Sleep", vbuf, rw);
 				} else if (idx == 2) {
-					fmt_lr(line, sizeof(line), "Standby on USB",
+					fmt_lr(line, sizeof(line), "Sleep on USB",
 					       sys_st.sleep_on_usb ? "Allow" : "Awake", rw);
 				} else if (idx == 3) {
 					if (sys_st.wake_rtc_min > 0)
@@ -405,10 +429,10 @@ static void render(void)
 						snprintf(vbuf, sizeof(vbuf), "Off");
 					fmt_lr(line, sizeof(line), "RTC Wake Timer", vbuf, rw);
 				} else if (idx == 4) {
-					fmt_lr(line, sizeof(line), "Sleep Now (S1)", "[Sleep]", rw);
+					fmt_lr(line, sizeof(line), "Sleep Now", "[Sleep]", rw);
 				} else if (idx == 5) {
-					fmt_lr(line, sizeof(line), "Standby (S2)",
-					       confirm_power == 5 ? "CONFIRM?" : "[L1]", rw);
+					fmt_lr(line, sizeof(line), "Deep Sleep Now",
+					       confirm_power == 5 ? "CONFIRM?" : "[Sleep]", rw);
 				} else if (idx == 6) {
 					fmt_lr(line, sizeof(line), "Reboot",
 					       confirm_power == 6 ? "CONFIRM?" : "[Run]", rw);
@@ -492,7 +516,10 @@ static void adjust_item(int dir)
 	int sel = sel_item[cur_cat];
 
 	confirm_power = 0;
-	if (cur_cat == CAT_DISPLAY) {
+	if (cur_cat == CAT_BT) {
+		if (sel == 0 && sys_st.bt_avail)
+			sys_bt_set_power(&sys_st, !sys_st.bt_up);
+	} else if (cur_cat == CAT_DISPLAY) {
 		if (sel == 0) sys_set_backlight_pct(&sys_st, sys_st.bl_pct + dir * 10);
 		else if (sel == 1) sys_set_x11_autostart(&sys_st, !sys_st.x11_autostart);
 		else if (sel == 2) sys_toggle_x11_user(&sys_st);
@@ -530,6 +557,18 @@ static void activate_item(void)
 			wifi_cmd(&wifi, "connect", a->ssid, NULL);
 		else
 			form_open_wifi(a->ssid);
+	} else if (cur_cat == CAT_BT) {
+		if (sel == 0 && sys_st.bt_avail) {
+			sys_bt_set_power(&sys_st, !sys_st.bt_up);
+		} else if (sel == 1 && sys_st.bt_avail) {
+			snprintf(sys_st.status, sizeof(sys_st.status), "Scanning BLE (3s)...");
+			render();
+			sys_bt_scan(&sys_st);
+		} else if (sel >= 2 && sel - 2 < sys_st.nbt_devs) {
+			const struct bt_dev *d = &sys_st.bt_devs[sel - 2];
+			snprintf(sys_st.status, sizeof(sys_st.status), "%s (%s %ddBm)",
+				 d->addr, d->addr_type ? "Rnd" : "Pub", d->rssi);
+		}
 	} else if (cur_cat == CAT_DISPLAY) {
 		if (sel == 0) sys_set_backlight_pct(&sys_st, sys_st.bl_pct >= 100 ? 10 : sys_st.bl_pct + 10);
 		else if (sel == 1) sys_set_x11_autostart(&sys_st, !sys_st.x11_autostart);
@@ -665,7 +704,7 @@ static int handle_input(void)
 		pane = !pane;
 		return 1;
 	}
-	if (b[0] >= '1' && b[0] <= '6') {
+	if (b[0] >= '1' && b[0] <= '7') {
 		select_category(b[0] - '1');
 		pane = 1;
 		return 1;
@@ -701,6 +740,11 @@ static int handle_input(void)
 		break;
 	case 's': case 'r':
 		if (cur_cat == CAT_WIFI) wifi_cmd(&wifi, "scan", NULL, NULL);
+		else if (cur_cat == CAT_BT && sys_st.bt_avail) {
+			snprintf(sys_st.status, sizeof(sys_st.status), "Scanning BLE (3s)...");
+			render();
+			sys_bt_scan(&sys_st);
+		}
 		else { sys_refresh(&sys_st); snprintf(sys_st.status, sizeof(sys_st.status), "Refreshed"); }
 		break;
 	case 'o':

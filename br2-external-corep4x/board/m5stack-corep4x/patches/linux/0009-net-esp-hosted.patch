@@ -4628,7 +4628,7 @@ diff --git a/drivers/net/esp-hosted/main.c b/drivers/net/esp-hosted/main.c
 new file mode 100644
 --- /dev/null
 +++ b/drivers/net/esp-hosted/main.c
-@@ -0,0 +1,1253 @@
+@@ -0,0 +1,1305 @@
 +// SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
@@ -5130,10 +5130,62 @@ new file mode 100644
 +	return true;
 +}
 +
++/*
++ * corep4x: ESP-Hosted 2.x (v2.5.2+, including factory 2.12.1) boots with the
++ * C6 Bluetooth controller disabled until the host sends FEATURE_CONTROL
++ * (RpcId 387: feature=1 BT, cmd=1 init, then cmd=3 enable) on ESP_SERIAL_IF.
++ * Sending these two frames right after host_caps_reply lets hci_register_dev()
++ * succeed on its very first HCI_Reset (0x0c03) without -110 timeouts or
++ * reflashing the C6. UIDs 0x3f01/0x3f03 avoid colliding with wifid's UIDs.
++ */
++static int esp_send_bt_feature_rpc(struct esp_adapter *adapter, u8 cmd)
++{
++	struct sk_buff *skb;
++	struct esp_payload_header *hdr;
++	u8 *p;
++	const u16 body_len = 27;
++	const u16 pad_len = sizeof(struct esp_payload_header);
++	const u16 total_len = pad_len + body_len;
++
++	if (!adapter || !adapter->if_ops || !adapter->if_ops->alloc_skb)
++		return -EINVAL;
++
++	skb = adapter->if_ops->alloc_skb(total_len);
++	if (!skb)
++		return -ENOMEM;
++	skb_put(skb, total_len);
++	memset(skb->data, 0, total_len);
++
++	hdr = (struct esp_payload_header *)skb->data;
++	hdr->if_type = ESP_SERIAL_IF;
++	hdr->if_num = 0;
++	hdr->len = cpu_to_le16(body_len);
++	hdr->offset = cpu_to_le16(pad_len);
++
++	p = skb->data + pad_len;
++	/* ESP_SERIAL_IF TLV: ep_name="RPCRsp" (6B), data len=15 */
++	memcpy(p, "\x01\x06\x00RPCRsp\x02\x0f\x00", 12);
++	p += 12;
++	/* Rpc protobuf: msg_type=1(Req), msg_id=387, uid=0x3f00|cmd,
++	 * field 387 (tag 0x9a 0x18, len 4): feature=1(BT), command=cmd */
++	p[0] = 0x08; p[1] = 0x01;
++	p[2] = 0x10; p[3] = 0x83; p[4] = 0x03;
++	p[5] = 0x18; p[6] = (u8)(0x80 | (cmd & 0x7f)); p[7] = 0x7e;
++	p[8] = 0x9a; p[9] = 0x18; p[10] = 0x04;
++	p[11] = 0x08; p[12] = 0x01;
++	p[13] = 0x10; p[14] = cmd;
++
++	if (adapter->capabilities & ESP_CHECKSUM_ENABLED) {
++		hdr->checksum = 0;
++		hdr->checksum = cpu_to_le16(compute_checksum(skb->data, total_len));
++	}
++
++	return esp_send_packet(adapter, skb);
++}
++
 +void process_capabilities(u8 cap)
 +{
 +	struct esp_adapter *adapter = esp_get_adapter();
-+	int ret;
 +
 +	if (!adapter) {
 +		esp_err("NULL adapter\n");
@@ -5143,20 +5195,8 @@ new file mode 100644
 +	esp_info("ESP peripheral capabilities: 0x%x\n", cap);
 +	adapter->capabilities = cap;
 +
-+	/* Reset BT */
++	/* Reset any previous BT device; actual init runs after host caps reply */
 +	esp_deinit_bt(adapter);
-+	msleep(200);
-+
-+	if ((cap & ESP_BT_SPI_SUPPORT) || (cap & ESP_BT_SDIO_SUPPORT)) {
-+		ret = esp_init_bt(adapter);
-+		if (ret) {
-+			esp_err("Failed to init BT: %d\n", ret);
-+		}
-+	} else if (cap & ESP_BT_UART_SUPPORT) {
-+		// do nothing
-+	} else {
-+		esp_info("No BT support in capabilities (0x%x)\n", cap);
-+	}
 +}
 +
 +static void process_event(u8 *evt_buf, u16 len)
@@ -5195,10 +5235,22 @@ new file mode 100644
 +
 +		ret = process_init_event(event->event_data, event_len);
 +		if (ret == 0) {
++			struct esp_adapter *adp = esp_get_adapter();
++
 +			/* MCU V1 expects host caps echo on ESP_PRIV_IF; without it the CP
 +			 * stays parked before opening the data path. */
-+			if (send_host_caps_reply(esp_get_adapter())) {
++			if (send_host_caps_reply(adp)) {
 +				esp_err("Failed to send host caps reply\n");
++			} else if (adp && (adp->capabilities &
++					   (ESP_BT_SPI_SUPPORT | ESP_BT_SDIO_SUPPORT))) {
++				/* Enable C6 BT controller (ESP-Hosted 2.x boots with BT off) */
++				msleep(50);
++				esp_send_bt_feature_rpc(adp, 1); /* BT init */
++				msleep(200);
++				esp_send_bt_feature_rpc(adp, 3); /* BT enable */
++				msleep(400);
++				if (esp_init_bt(adp))
++					esp_err("Failed to init BT\n");
 +			}
 +#if TEST_RAW_TP
 +			else if (raw_tp_mode != 0) {

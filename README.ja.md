@@ -17,6 +17,10 @@
 - microSD（SDMMC 1ビット接続）
 - マイクロSD上のX11、タッチパネルによるポインタ操作（[docs/07](./docs/07-x11-tinyx-and-microsd.md)）
 - オーディオ再生録音
+- Stamp-AddOn C6 による Wi-Fi / Bluetooth LE（工場出荷 ESP-Hosted 2.x 対応、[docs/06](./docs/06-peripherals.md) §9）
+- フラッシュ内蔵 SSH / SCP / SFTP（Dropbear + `gesftpserver`）
+- ハードウェア Light Sleep（`echo mem > /sys/power/state`、タッチ／タイマー即復帰）および M5PM1 Deep Sleep スタンバイ（[docs/03](./docs/03-power-and-io-expander.md)）
+- 2ペイン設定UI（`config-x11` / `config-tui`：Wi-Fi・Bluetooth・Display・Audio・System・Services・Power）
 
 未確認: RTC、Ethernet、IMU。
 
@@ -28,13 +32,13 @@
 |----------------|--------------------------------------------------------|------|---------------------------|
 | 起動           | ROM -> SPL -> U-Boot -> XIPカーネル & フラッシュメモリ | ✅   | rev v3.x 用SPL/U-Boot同梱 |
 | 起動           | バッテリー稼動                                         | ✅   |                           |
-| CPU            | 2CPU（SMP）                                            | ✅   |                           |
+| CPU            | 2CPU（SMP）                                            | ✅   | サスペンド向け LP-SRAM CPU1 ホットプラグ対応 |
 | 表示           | 480x480 フレームバッファコンソール                     | ✅   |                           |
-| 表示           | バックライト制御（`/sys/class/backlight`）             | 🟡   |                           |
+| 表示           | バックライト制御（`/sys/class/backlight`）             | ✅   | `config-x11` / `config-tui` から操作可能 |
 | 表示           | 2Dアクセラレーション（PPA / 2D-DMA）                   | ⬜   |                           |
-| 表示           | マイクロSD上のX11起動                                     | ✅   | `openrc x11`                    |
+| 表示           | マイクロSD上のX11起動                                  | ✅   | `openrc x11`              |
 | 入力           | Faces Keyboard3                                        | ✅   |                           |
-| 入力           | タッチパネル                                           | ✅   |                           |
+| 入力           | タッチパネル                                           | ✅   | Light Sleep からの即復帰対応 |
 | 入力           | USBキーボード / マウス（HID）                          | ✅   | USB-AはFull Speedで動作   |
 | USB            | USB-Aホスト                                            | ✅   |                           |
 | USB            | USB-Cデバイスモード                                    | ⬜   |                           |
@@ -42,14 +46,16 @@
 | ストレージ     | マイクロSD（SDMMC）                                    | ✅   |                           |
 | 音声           | 再生 / 録音                                            | ✅   |                           |
 | ネットワーク   | Ethernet                                               | 🟡   |                           |
-| ネットワーク   | Wi-Fi（Stamp-AddOn C6）                                | 🟡   | `xwifi`/`wifictl`、docs/06 §9 |
-| ネットワーク   | Bluetooth LE（Stamp-AddOn C6）                         | 🟡   | `hci0`のみ、BlueZなし     |
+| ネットワーク   | Wi-Fi（Stamp-AddOn C6）                                | ✅   | `config-x11` / `config-tui` / `wifictl`、docs/06 §9 |
+| ネットワーク   | Bluetooth LE（Stamp-AddOn C6）                         | ✅   | `hci0`＋`config-x11` / `config-tui` で BLE スキャン・電源切替（BlueZ なし、ESP-Hosted 2.x 対応） |
+| ネットワーク   | SSH / SCP / SFTP                                       | ✅   | Dropbear + `gesftpserver`（フラッシュ）、`sftp`（microSD） |
 | 内蔵モジュール | RTC                                                    | 🟡   |                           |
 | 内蔵モジュール | IMU                                                    | 🟡   |                           |
 | 内蔵モジュール | IR送受信                                               | ⬜   |                           |
-| 電源           | M5PM1による電源オフ                                    | 🟡   |                           |
-| 電源           | バッテリー残量 / 充電状態取得（`power_supply`）        | ⬜   |                           |
-| 電源           | サスペンド / CPUクロック制御                           | ⬜   |                           |
+| 電源           | M5PM1による電源オフ / Deep Sleep                       | ✅   | `poweroff`、M5PM1 L1 スタンバイ |
+| 電源           | バッテリー電圧 / 給電元取得                            | 🟡   | M5PM1 sysfs（`vbat_mv`/`vin_mv`/`pwr_src`）、`power_supply` クラス未対応 |
+| 電源           | サスペンド / CPUクロック制御                           | 🟡   | ハードウェア Light Sleep（`mem`）✅、CPUクロック制御 ⬜ |
+| システム       | 設定UI（`config-x11` / `config-tui`）                  | ✅   | 480x480 2ペイン GUI / TUI |
 | システム       | Linux からのファームウェア更新                         | ⬜   |                           |
 | システム       | マイクロSD上ファイルシステム                           | ✅   | X11イメージ（`make sd-image`） |
 
@@ -113,7 +119,8 @@ ESP32-P4 rev v3.x用のビルド済みSPL/U-Bootは `src/board/m5stack-corep4x/f
   amixer -c0 cset name='ADC MIC1 Capture Volume' 6      # マイクゲイン 18 dB
   ```
   ルートファイルシステムは読み取り専用のSquashFSです。`/etc` の変更はフラッシュに、`/root`・`/home`・`/data` はmicroSDに保存されます。`/tmp` はRAM（4 MB）です。[docs/08](./docs/08-openrc-and-packages.md) §2を参照してください。
-- **バックライト調整**: `/sys/class/backlight/backlight/brightness`
+- **設定UI**: コンソール／シリアルから `config-tui` を実行するか、X11 右上の `Config` ボタン（または `Alt+w` / `Alt+c`）から `config-x11` を起動できます。
+- **バックライト調整**: `/sys/class/backlight/backlight/brightness`（または `config-x11` / `config-tui` の Display タブ）
 
 ## ドキュメント
 

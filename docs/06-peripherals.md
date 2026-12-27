@@ -162,7 +162,13 @@ else works without the module; `wifictl` then says `no-module`.
 - A network is saved when it has worked, and the strongest saved one is joined at boot and
   after a lost link. `/etc/wifi.conf` (flash, root only) has the passwords **in clear text**.
 - Open, WPA2 and WPA3 personal networks on 2.4 GHz. No WEP, no 802.1X.
-- Bluetooth: only the kernel's HCI device. BlueZ is too large for this image.
+- Bluetooth: `hci0` (BLE over SDIO). ESP-Hosted 2.x (v2.5.2+) boots with the C6 BT
+  controller disabled until `FEATURE_CONTROL` (RpcId 387: BT init=1, enable=3) is sent on
+  `ESP_SERIAL_IF`. `esp-hosted/main.c` sends those two frames right after
+  `send_host_caps_reply()` before `hci_register_dev()`, so `hci0` initializes cleanly at
+  boot with no `Opcode 0x0c03 failed: -110` timeout and no C6 firmware reflash. Power
+  toggle and BLE scanning are available in the **Bluetooth** tab of `config-x11` and
+  `config-tui` via direct Linux HCI sockets (no BlueZ required).
 
 ### 9.2 Parts
 

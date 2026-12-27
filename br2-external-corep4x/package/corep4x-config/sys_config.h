@@ -5,6 +5,14 @@
 #include <time.h>
 
 #define SYS_MAX_SVCS 16
+#define SYS_MAX_BT   24
+
+struct bt_dev {
+	char addr[18];
+	char name[36];
+	int rssi;
+	int addr_type; /* 0=Public, 1=Random */
+};
 
 struct svc_entry {
 	char name[32];
@@ -17,6 +25,13 @@ struct sys_state {
 	/* Environment */
 	int in_chroot;
 	char etc_dir[128];
+
+	/* Bluetooth (hci0 via ESP-Hosted) */
+	int bt_avail;
+	int bt_up;
+	char bt_addr[18];
+	struct bt_dev bt_devs[SYS_MAX_BT];
+	int nbt_devs;
 
 	/* Display */
 	int bl_avail;
@@ -65,6 +80,10 @@ struct sys_state {
 
 void sys_init(struct sys_state *s);
 void sys_refresh(struct sys_state *s);
+
+/* Bluetooth */
+int sys_bt_set_power(struct sys_state *s, int on);
+int sys_bt_scan(struct sys_state *s);
 
 /* Display */
 int sys_set_backlight_pct(struct sys_state *s, int pct);

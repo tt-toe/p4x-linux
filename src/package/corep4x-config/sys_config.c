@@ -11,10 +11,12 @@
 #include <fcntl.h>
 #include <linux/rtc.h>
 #include <sound/asound.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -387,6 +389,39 @@ void sys_refresh(struct sys_state *s)
 		qsort(s->svcs, (size_t)s->nsvcs, sizeof(s->svcs[0]), cmp_svc);
 	}
 
+	/* Bluetooth (hci0 via direct HCIGETDEVINFO) */
+	s->bt_avail = 0;
+	s->bt_up = 0;
+	s->bt_addr[0] = '\0';
+	if (!cfg_root()[0]) {
+		int bfd = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* HCI */);
+		if (bfd >= 0) {
+			struct {
+				uint16_t dev_id;
+				char name[8];
+				uint8_t bdaddr[6];
+				uint32_t flags;
+				uint8_t pad[72];
+			} di;
+			memset(&di, 0, sizeof(di));
+			di.dev_id = 0;
+			if (ioctl(bfd, _IOR('H', 211, int), &di) == 0) {
+				s->bt_avail = 1;
+				s->bt_up = (di.flags & 1) ? 1 : 0;
+				snprintf(s->bt_addr, sizeof(s->bt_addr),
+					 "%02X:%02X:%02X:%02X:%02X:%02X",
+					 di.bdaddr[5], di.bdaddr[4], di.bdaddr[3],
+					 di.bdaddr[2], di.bdaddr[1], di.bdaddr[0]);
+			}
+			close(bfd);
+		}
+	} else {
+		/* Host unit test mock */
+		s->bt_avail = 1;
+		s->bt_up = 1;
+		snprintf(s->bt_addr, sizeof(s->bt_addr), "02:00:00:00:00:01");
+	}
+
 	/* M5PM1 PMIC telemetry (scan *-006e across I2C buses) */
 	s->pmic_avail = 0;
 	mkpath(p, sizeof(p), "/sys/bus/i2c/devices");
@@ -416,6 +451,89 @@ void sys_refresh(struct sys_state *s)
 
 /* ---- Mutators ---- */
 
+int sys_bt_set_power(struct sys_state *s, int on)
+{
+	if (run_helper(s, "bt-power", on ? "on" : "off", NULL, NULL) == 0) {
+		s->bt_up = on ? 1 : 0;
+		if (!s->bt_up)
+			s->nbt_devs = 0;
+		snprintf(s->status, sizeof(s->status), "Bluetooth: %s", on ? "ON" : "OFF");
+		return 0;
+	}
+	return -1;
+}
+
+int sys_bt_scan(struct sys_state *s)
+{
+	const char *helper = getenv("COREP4X_CFG_HELPER");
+	int pfd[2];
+	pid_t pid;
+	FILE *f;
+	char line[128];
+	int st = 0;
+
+	if (!helper || !helper[0])
+		helper = "/usr/libexec/corep4x-cfg-helper";
+	if (pipe(pfd) < 0) {
+		snprintf(s->status, sizeof(s->status), "pipe failed");
+		return -1;
+	}
+	pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		snprintf(s->status, sizeof(s->status), "fork failed");
+		return -1;
+	}
+	if (pid == 0) {
+		close(pfd[0]);
+		dup2(pfd[1], STDOUT_FILENO);
+		close(pfd[1]);
+		execl(helper, helper, "bt-scan", (char *)NULL);
+		_exit(127);
+	}
+	close(pfd[1]);
+	s->nbt_devs = 0;
+	f = fdopen(pfd[0], "r");
+	if (f) {
+		while (fgets(line, sizeof(line), f) && s->nbt_devs < SYS_MAX_BT) {
+			char *t1, *t2, *t3, *nl;
+			struct bt_dev *d;
+
+			nl = strchr(line, '\n');
+			if (nl) *nl = '\0';
+			t1 = strchr(line, '\t');
+			if (!t1) continue;
+			*t1++ = '\0';
+			t2 = strchr(t1, '\t');
+			if (!t2) continue;
+			*t2++ = '\0';
+			t3 = strchr(t2, '\t');
+			if (!t3) continue;
+			*t3++ = '\0';
+			d = &s->bt_devs[s->nbt_devs++];
+			memset(d, 0, sizeof(*d));
+			snprintf(d->addr, sizeof(d->addr), "%.*s",
+				 (int)sizeof(d->addr) - 1, line);
+			d->rssi = atoi(t1);
+			d->addr_type = atoi(t2);
+			snprintf(d->name, sizeof(d->name), "%.*s",
+				 (int)sizeof(d->name) - 1, t3);
+		}
+		fclose(f);
+	} else {
+		close(pfd[0]);
+	}
+	if (waitpid(pid, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+		snprintf(s->status, sizeof(s->status), "BLE scan failed");
+		return -1;
+	}
+	s->bt_avail = 1;
+	s->bt_up = 1;
+	snprintf(s->status, sizeof(s->status), "Found %d BLE device(s)", s->nbt_devs);
+	return 0;
+}
+
 int sys_set_backlight_pct(struct sys_state *s, int pct)
 {
 	char p[256], vbuf[32];
@@ -435,6 +553,13 @@ int sys_set_backlight_pct(struct sys_state *s, int pct)
 	mkpath(p, sizeof(p), "/sys/class/backlight/backlight/brightness");
 	snprintf(vbuf, sizeof(vbuf), "%d\n", raw);
 	if (write_str_file(p, vbuf) == 0) {
+		s->bl_cur = raw;
+		s->bl_pct = pct;
+		snprintf(s->status, sizeof(s->status), "Backlight: %d%%", pct);
+		return 0;
+	}
+	snprintf(vbuf, sizeof(vbuf), "%d", raw);
+	if (run_helper(s, "set-backlight", vbuf, NULL, NULL) == 0) {
 		s->bl_cur = raw;
 		s->bl_pct = pct;
 		snprintf(s->status, sizeof(s->status), "Backlight: %d%%", pct);
@@ -480,9 +605,21 @@ int sys_save_display_defaults(struct sys_state *s)
 
 int sys_set_dac_vol(struct sys_state *s, int val)
 {
+	char v[16];
+
 	if (!s->audio_avail)
 		return -1;
+	if (val < 0)
+		val = 0;
+	if (val > s->dac_max)
+		val = s->dac_max;
 	if (alsa_ctl_rw("DAC Playback Volume", 1, &val, &s->dac_max) == 0) {
+		s->dac_vol = val;
+		snprintf(s->status, sizeof(s->status), "Speaker: %d/%d", val, s->dac_max);
+		return 0;
+	}
+	snprintf(v, sizeof(v), "%d", val);
+	if (run_helper(s, "set-audio", "dac", v, NULL) == 0) {
 		s->dac_vol = val;
 		snprintf(s->status, sizeof(s->status), "Speaker: %d/%d", val, s->dac_max);
 		return 0;
@@ -493,9 +630,21 @@ int sys_set_dac_vol(struct sys_state *s, int val)
 
 int sys_set_mic1_gain(struct sys_state *s, int val)
 {
+	char v[16];
+
 	if (!s->audio_avail)
 		return -1;
+	if (val < 0)
+		val = 0;
+	if (val > s->mic1_max)
+		val = s->mic1_max;
 	if (alsa_ctl_rw("ADC MIC1 Capture Volume", 1, &val, &s->mic1_max) == 0) {
+		s->mic1_gain = val;
+		snprintf(s->status, sizeof(s->status), "MIC1 gain: %d/%d", val, s->mic1_max);
+		return 0;
+	}
+	snprintf(v, sizeof(v), "%d", val);
+	if (run_helper(s, "set-audio", "mic1", v, NULL) == 0) {
 		s->mic1_gain = val;
 		snprintf(s->status, sizeof(s->status), "MIC1 gain: %d/%d", val, s->mic1_max);
 		return 0;
@@ -505,9 +654,21 @@ int sys_set_mic1_gain(struct sys_state *s, int val)
 
 int sys_set_mic2_gain(struct sys_state *s, int val)
 {
+	char v[16];
+
 	if (!s->audio_avail)
 		return -1;
+	if (val < 0)
+		val = 0;
+	if (val > s->mic2_max)
+		val = s->mic2_max;
 	if (alsa_ctl_rw("ADC MIC2 Capture Volume", 1, &val, &s->mic2_max) == 0) {
+		s->mic2_gain = val;
+		snprintf(s->status, sizeof(s->status), "MIC2 gain: %d/%d", val, s->mic2_max);
+		return 0;
+	}
+	snprintf(v, sizeof(v), "%d", val);
+	if (run_helper(s, "set-audio", "mic2", v, NULL) == 0) {
 		s->mic2_gain = val;
 		snprintf(s->status, sizeof(s->status), "MIC2 gain: %d/%d", val, s->mic2_max);
 		return 0;
@@ -662,7 +823,7 @@ int sys_cycle_sleep1(struct sys_state *s, int dir)
 	if (run_helper(s, "set-conf", "corep4x", "SLEEP1_SEC", v) == 0) {
 		s->sleep1_sec = next;
 		sys_fmt_duration(next, d, sizeof(d));
-		snprintf(s->status, sizeof(s->status), "Stage 1 Light Sleep: %s", d);
+		snprintf(s->status, sizeof(s->status), "Light Sleep: %s", d);
 		return 0;
 	}
 	return -1;
@@ -677,7 +838,7 @@ int sys_cycle_sleep2(struct sys_state *s, int dir)
 	if (run_helper(s, "set-conf", "corep4x", "SLEEP2_SEC", v) == 0) {
 		s->sleep2_sec = next;
 		sys_fmt_duration(next, d, sizeof(d));
-		snprintf(s->status, sizeof(s->status), "Stage 2 Standby: %s", d);
+		snprintf(s->status, sizeof(s->status), "Deep Sleep: %s", d);
 		return 0;
 	}
 	return -1;
@@ -689,7 +850,7 @@ int sys_toggle_sleep_on_usb(struct sys_state *s)
 
 	if (run_helper(s, "set-conf", "corep4x", "SLEEP_ON_USB", next ? "1" : "0") == 0) {
 		s->sleep_on_usb = next;
-		snprintf(s->status, sizeof(s->status), "Standby on USB: %s",
+		snprintf(s->status, sizeof(s->status), "Sleep on USB: %s",
 			 next ? "Allow" : "Keep Awake");
 		return 0;
 	}
@@ -716,7 +877,7 @@ int sys_cycle_wake_rtc(struct sys_state *s, int dir)
 int sys_trigger_sleep1(struct sys_state *s)
 {
 	if (run_helper(s, "sleep1", NULL, NULL, NULL) == 0) {
-		snprintf(s->status, sizeof(s->status), "Entering Stage 1 Light Sleep...");
+		snprintf(s->status, sizeof(s->status), "Entering Light Sleep...");
 		return 0;
 	}
 	return -1;
