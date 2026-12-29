@@ -1,3 +1,4 @@
 M5Stack CoreP4X + Faces 3 Native Linux
 Login: 'user' or 'root' (no password).
 Run 'config-tui' for system setup.
+For X Window System: https://github.com/tt-toe/p4x-linux/

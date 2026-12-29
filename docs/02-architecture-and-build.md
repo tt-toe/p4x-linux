@@ -234,12 +234,24 @@ p4x-linux/
 Host packages (Debian/Ubuntu): `build-essential git wget cpio unzip rsync bc file python3 libncurses-dev`, plus `esptool` for flashing.
 
 ```sh
-make -C src bootstrap   # fetch the pinned Buildroot (cb857ba4) into src/buildroot
-make image              # sync, then build src/out-corep4x/images/p4-corep4x_full_flash.bin
+make -C src bootstrap   # fetch Buildroot (cb857ba4), upstream base, and pre-fetch Linux kernel tarball
+make source             # optional: pre-download all Buildroot package sources into BR2_DL_DIR
+make image              # sync, pre-download sources, then build src/out-corep4x/images/p4-corep4x_full_flash.bin
 make -C src sd-image    # optional X11 microSD image (see 07)
 ```
 
 `src/Makefile` sanitizes `PATH` for Buildroot, which matters on WSL.
+
+To avoid GitHub `codeload.github.com` `429 Too Many Requests` failures on fresh builds:
+
+- `src/scripts/fetch-linux.sh` (invoked by `bootstrap`, `source`, `linux`, and `image`) populates `BR2_DL_DIR/linux/<sha>.tar.gz` via shallow `git fetch --depth 1` + `git archive` when the tarball is not already cached.
+- Both defconfigs configure `BR2_WGET` with `--retry-on-http-error=429,500,502,503,504 --waitretry=60 -t 5`.
+- `image` and `sd-image` run Buildroot's `source` target before compiling so any download error fails immediately.
+- To reuse downloads across multiple checkouts, override `BR2_DL_DIR` (defaults to `src/cache/downloads/buildroot`):
+  ```sh
+  export BR2_DL_DIR="$HOME/.cache/corep4x-buildroot-dl"
+  make image
+  ```
 
 ### 6.1 Incremental kernel work
 

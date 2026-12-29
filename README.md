@@ -73,9 +73,9 @@ Unverified: RTC, Ethernet and IMU.
 ## Building
 
 ```sh
-make -C src bootstrap   # Fetch the pinned version of Buildroot into src/buildroot (first time only)
-make image              # Build the internal 16 MiB flash image
-make sd-image           # Build the optional X11 microSD image
+make -C src bootstrap   # Fetch Buildroot, upstream base, and pre-fetch the Linux kernel tarball (first time only)
+make image              # Pre-download sources and build the internal 16 MiB flash image
+make sd-image           # Pre-download sources and build the optional X11 microSD image
 ```
 
 This downloads and builds the toolchain, kernel, and rootfs, producing the binary images at:
@@ -85,8 +85,16 @@ src/out-corep4x/images/p4-corep4x_full_flash.bin
 src/out-corep4x-x11-sd/images/p4-corep4x_microsd.img
 ```
 
+To avoid GitHub `codeload.github.com` `429 Too Many Requests` errors, `bootstrap` / `image` pre-fetch the Linux kernel tarball via shallow `git fetch --depth 1` + `git archive`, `BR2_WGET` retries HTTP 429/5xx responses, and all package sources are downloaded before compilation starts. To share the download cache across multiple checkouts, set `BR2_DL_DIR` (defaults to `src/cache/downloads/buildroot`):
+
+```sh
+export BR2_DL_DIR="$HOME/.cache/corep4x-buildroot-dl"
+make image
+```
+
 Other targets:
-- `make test`: Run host unit tests for the keyboard driver and the Japanese input
+- `make source`: Pre-download all Buildroot package sources into `BR2_DL_DIR` without compiling
+- `make test`: Run host unit tests for the keyboard driver, Japanese input, Wi-Fi, and config UI
 - `make check-sync`: Verify synchronization with the generated Buildroot external tree
 - `make -C src help`: List all available targets
 

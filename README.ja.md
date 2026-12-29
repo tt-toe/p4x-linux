@@ -73,9 +73,9 @@
 ## ビルドコマンド
 
 ```sh
-make -C src bootstrap   # 固定バージョンのBuildrootをsrc/buildrootに取得（初回のみ）
-make image              # 本体 16 MiB フラッシュ用イメージをビルド
-make sd-image           # オプションの X11 microSD イメージをビルド
+make -C src bootstrap   # 固定バージョンのBuildroot・上流ベース・Linuxカーネルtarballを取得（初回のみ）
+make image              # ソースを先行取得し、本体 16 MiB フラッシュ用イメージをビルド
+make sd-image           # ソースを先行取得し、オプションの X11 microSD イメージをビルド
 ```
 
 上記コマンドでツールチェーン・カーネル・rootfs のダウンロードとビルドを実施、完成物は以下のイメージです:
@@ -85,8 +85,16 @@ src/out-corep4x/images/p4-corep4x_full_flash.bin
 src/out-corep4x-x11-sd/images/p4-corep4x_microsd.img
 ```
 
+GitHub（`codeload.github.com`）の `429 Too Many Requests` を避けるため、`bootstrap` / `image` では Linux カーネルを shallow `git fetch --depth 1` + `git archive` で先行取得し、`BR2_WGET` で HTTP 429/5xx を自動リトライ、さらにコンパイル開始前に全パッケージのソースを一括取得します。複数のチェックアウト間でダウンロードキャッシュを共有したい場合は `BR2_DL_DIR`（既定: `src/cache/downloads/buildroot`）を指定してください:
+
+```sh
+export BR2_DL_DIR="$HOME/.cache/corep4x-buildroot-dl"
+make image
+```
+
 その他のコマンド:
-- `make test`: キーボードドライバと日本語入力のホスト単体テスト
+- `make source`: コンパイルせずに Buildroot の全パッケージソースを `BR2_DL_DIR` へ先行ダウンロード
+- `make test`: キーボードドライバ・日本語入力・Wi-Fi・設定UIのホスト単体テスト
 - `make check-sync`: 生成されるBuildrootとの同期確認
 - `make -C src help`: ターゲット一覧
 

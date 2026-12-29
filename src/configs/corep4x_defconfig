@@ -1,4 +1,5 @@
 BR2_REPRODUCIBLE=y
+BR2_WGET="wget -nd -t 5 --connect-timeout=15 --waitretry=60 --retry-connrefused --retry-on-http-error=429,500,502,503,504"
 BR2_riscv=y
 BR2_riscv_custom=y
 BR2_RISCV_ISA_RVM=y

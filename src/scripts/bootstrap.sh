@@ -11,6 +11,7 @@ set -eu
 SRC_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 DEST="${1:-${SRC_ROOT}/buildroot}"
 UPSTREAM_DEST="${2:-${SRC_ROOT}/../esp32-s31-linux-main}"
+DL_DIR="${3:-${BR2_DL_DIR:-${SRC_ROOT}/cache/downloads/buildroot}}"
 UPSTREAM_REPO="${UPSTREAM_REPO:-https://github.com/GrieferPig/esp32-s31-linux.git}"
 UPSTREAM_REF="${UPSTREAM_REF:-de3b7536e83051db76c3de0bf18adc7009cf40b8}"
 BUILDROOT_REPO="${BUILDROOT_REPO:-https://github.com/buildroot/buildroot.git}"
@@ -34,9 +35,12 @@ fi
 
 if [ -f "${DEST}/Makefile" ]; then
 	printf 'Buildroot already present at %s\n' "${DEST}"
-	exit 0
+else
+	printf 'Fetching Buildroot (%s) into %s...\n' "${BUILDROOT_REF}" "${DEST}"
+	fetch_ref "${DEST}" "${BUILDROOT_REPO}" "${BUILDROOT_REF}"
+	printf 'Buildroot ready at %s\n' "${DEST}"
 fi
 
-printf 'Fetching Buildroot (%s) into %s...\n' "${BUILDROOT_REF}" "${DEST}"
-fetch_ref "${DEST}" "${BUILDROOT_REPO}" "${BUILDROOT_REF}"
-printf 'Buildroot ready at %s\n' "${DEST}"
+if [ "${SKIP_LINUX_FETCH:-0}" != "1" ]; then
+	sh "${SRC_ROOT}/scripts/fetch-linux.sh" "${DL_DIR}"
+fi

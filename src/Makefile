@@ -26,16 +26,19 @@ SD_BUILDROOT_MAKE = PATH="$(CLEAN_PATH)" $(MAKE) -C "$(BUILDROOT_DIR)" O="$(SD_O
 	BR2_DL_DIR="$(BR2_DL_DIR)" \
 	BR2_JLEVEL="$(JOBS)"
 
-.PHONY: bootstrap sync check-sync config linux rootfs image sd-config sd-image clean help
+.PHONY: bootstrap sync check-sync fetch-linux source sd-source config linux rootfs image sd-config sd-image clean help
 
 bootstrap:
-	sh "$(SRC_DIR)/scripts/bootstrap.sh" "$(BUILDROOT_DIR)" "$(ROOT)/esp32-s31-linux-main"
+	sh "$(SRC_DIR)/scripts/bootstrap.sh" "$(BUILDROOT_DIR)" "$(ROOT)/esp32-s31-linux-main" "$(BR2_DL_DIR)"
 
 sync:
 	$(PYTHON) "$(SRC_DIR)/scripts/sync-to-external.py"
 
 check-sync:
 	$(PYTHON) "$(SRC_DIR)/scripts/sync-to-external.py" --check
+
+fetch-linux:
+	sh "$(SRC_DIR)/scripts/fetch-linux.sh" "$(BR2_DL_DIR)"
 
 $(BUILDROOT_DIR)/Makefile:
 	@printf 'Buildroot not found at %s. Run "make -C src bootstrap" first.\n' "$(BUILDROOT_DIR)" >&2
@@ -48,10 +51,14 @@ $(OUT_DIR)/.config: $(BUILDROOT_DIR)/Makefile $(SRC_DIR)/configs/corep4x_defconf
 config: $(BUILDROOT_DIR)/Makefile sync
 	$(BUILDROOT_MAKE) corep4x_defconfig
 
-linux: $(OUT_DIR)/.config
+source: $(OUT_DIR)/.config fetch-linux
+	$(BUILDROOT_MAKE) source
+
+linux: $(OUT_DIR)/.config fetch-linux
 	$(BUILDROOT_MAKE) linux
 
-rootfs image: $(OUT_DIR)/.config
+rootfs image: $(OUT_DIR)/.config fetch-linux
+	$(BUILDROOT_MAKE) source
 	$(BUILDROOT_MAKE)
 	@printf '\nOutput flash image: %s/images/p4-corep4x_full_flash.bin\n' "$(OUT_DIR)"
 
@@ -62,7 +69,11 @@ $(SD_OUT_DIR)/.config: $(BUILDROOT_DIR)/Makefile $(SRC_DIR)/configs/corep4x_x11_
 sd-config: $(BUILDROOT_DIR)/Makefile sync
 	$(SD_BUILDROOT_MAKE) corep4x_x11_sd_defconfig
 
+sd-source: $(SD_OUT_DIR)/.config
+	$(SD_BUILDROOT_MAKE) source
+
 sd-image: $(SD_OUT_DIR)/.config
+	$(SD_BUILDROOT_MAKE) source
 	$(SD_BUILDROOT_MAKE)
 	@printf '\nOutput MicroSD image: %s/images/p4-corep4x_microsd.img\n' "$(SD_OUT_DIR)"
 
@@ -72,8 +83,9 @@ clean:
 help:
 	@printf '%s\n' \
 		'Standalone src/ build commands:' \
-		'  make -C src bootstrap   Clone Buildroot into src/buildroot' \
+		'  make -C src bootstrap   Clone Buildroot, upstream base, and pre-fetch Linux kernel' \
 		'  make -C src sync        Sync src/ raw sources to br2-external-corep4x/' \
+		'  make -C src source      Pre-download all Buildroot package sources into BR2_DL_DIR' \
 		'  make -C src image       Build p4-corep4x_full_flash.bin (compact image for the 16 MiB flash)' \
 		'  make -C src sd-image    Build p4-corep4x_microsd.img (TinyX/Xfbdev + dwm + st)' \
 		'  make -C src linux       Build kernel only'
