@@ -93,6 +93,27 @@ using ESP32-P4 rev v3.x Clock-Gating Light Sleep:
   - `p4_wakeup_timer_ms` (one-shot): arms the calibrated `LP_TIMER` (`0x50112000`)
     for automatic Stage 1 -> Stage 2 (M5PM1 L1 Standby) transition by
     `corep4x-sleepd`.
-  - `p4_sleep_mode`: `0` = ICG clock-gate, `1` = gate PLLs (default), `2` = gate
+  - `p4_sleep_mode`: `0` = ICG clock-gate (default), `1` = gate PLLs, `2` = gate
     PLLs + XTAL.
   - `p4_wakeup_cause` (RO): last wakeup source (`gpio1`, `timer`, `reject`, ...).
+
+## 5. CPU frequency scaling (`cpufreq`)
+
+`esp32p4-pm.c` also registers `esp32p4-cpufreq` (`CONFIG_CPU_FREQ=y`, default
+governor `ondemand`; `performance`, `powersave`, `userspace` enabled). Both HP
+cores share a single CPLL (400 MHz) root clock divider in `HP_SYS_CLKRST`
+(`0x500e6004..0x500e600c`), protected by `esp32p4_clkrst_lock`:
+
+| CPU_CLK | `cpu_div` | `mem_div` (`MEM_CLK`) | `sys_div` (`SYS_CLK`) | `apb_div` (`APB_CLK`) |
+|---|---|---|---|---|
+| 400 MHz | 1 | 2 (200 MHz) | 1 (200 MHz) | 2 (100 MHz) |
+| 200 MHz | 2 | 1 (200 MHz) | 1 (200 MHz) | 2 (100 MHz) |
+
+`MEM_CLK` (200 MHz), `SYS_CLK` (200 MHz), `APB_CLK` (100 MHz), and
+`SPLL`/`MPLL`/`SYSTIMER`/DCDC voltage stay at their nominal values across both
+states (100 MHz is omitted because dropping `MEM_CLK`/`SYS_CLK` to 100 MHz
+triggers bus faults under active SMP + PSRAM + MIPI-DSI VDMA traffic). Dividers
+update in ESP-IDF `rtc_clk.c` order (MEM->CPU on upscale, CPU->MEM on downscale)
+with `SOC_CLK_DIV_UPDATE` handshake. The governor can be switched in the
+**Power** tab of `config-x11` / `config-tui` (persisted as `CPU_GOV` in
+`/etc/conf.d/corep4x`).

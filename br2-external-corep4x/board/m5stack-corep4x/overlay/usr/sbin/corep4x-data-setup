@@ -2,7 +2,7 @@
 # Create the /data partition (ext4) in the unallocated space of the microSD card.
 # usage: corep4x-data-setup [status|create]
 #
-# It starts at 1 GiB, so writing corep4x-microsd.img again does not reach it. That
+# It starts at 1 GiB, so writing p4-corep4x_microsd.img again does not reach it. That
 # only drops its entry from the partition table; "create" then puts the entry back
 # without formatting. Anything unexpected on the card stops the script.
 set -eu

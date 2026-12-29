@@ -19,7 +19,13 @@ start()
 	DAC_VOLUME=179
 	MIC1_GAIN=10
 	MIC2_GAIN=10
+	CPU_GOV=""
 	[ -r /etc/conf.d/corep4x ] && . /etc/conf.d/corep4x
+
+	if [ -n "${CPU_GOV}" ] && \
+	   [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ]; then
+		echo "${CPU_GOV}" > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || true
+	fi
 
 	# Set backlight brightness (default ~50%)
 	if [ -w /sys/class/backlight/backlight/brightness ] && \

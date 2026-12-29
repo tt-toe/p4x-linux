@@ -47,4 +47,5 @@ help:
 		'  make bootstrap   Fetch Buildroot into src/buildroot for standalone builds' \
 		'  make config      Configure Buildroot with corep4x_defconfig' \
 		'  make linux       Build Linux 6.18 MMU xipImage + CoreP4X DTB' \
-		'  make image       Build standalone p4-corep4x_full_flash.bin'
+		'  make image       Build standalone p4-corep4x_full_flash.bin' \
+		'  make sd-image    Build p4-corep4x_microsd.img (TinyX/Xfbdev + dwm + st)'

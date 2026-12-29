@@ -91,7 +91,7 @@ static const struct faces3_key_entry faces3_sym_map[FACES3_ROWS][FACES3_COLS] = 
 	{ S(KEY_8), K(KEY_4), K(KEY_5), K(KEY_6), K(KEY_SLASH),
 	  S(KEY_SEMICOLON), K(KEY_SEMICOLON), K(KEY_APOSTROPHE), S(KEY_APOSTROPHE), K(KEY_DELETE) },
 	{ K(KEY_7), K(KEY_8), K(KEY_9), S(KEY_SLASH), S(KEY_1),
-	  K(KEY_COMMA), K(KEY_DOT), NONE, K(KEY_0), K(KEY_SPACE) },
+	  K(KEY_COMMA), K(KEY_DOT), NONE, K(KEY_ESC), K(KEY_SPACE) },
 };
 
 /* FN layer: brackets/operators + navigation keys (arrows, Tab, Home/End, PgUp/PgDn, Esc) */

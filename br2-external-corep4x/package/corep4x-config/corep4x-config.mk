@@ -22,7 +22,7 @@ endef
 
 define COREP4X_CONFIG_INSTALL_X11
 	$(INSTALL) -D -m 0755 $(@D)/config-x11 $(TARGET_DIR)/usr/bin/config-x11
-	ln -sf config-x11 $(TARGET_DIR)/usr/bin/xwifi
+	rm -f $(TARGET_DIR)/usr/bin/xwifi
 endef
 endif
 

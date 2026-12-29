@@ -7,5 +7,4 @@ menu "M5Stack CoreP4X packages"
 	source "$BR2_EXTERNAL_COREP4X_PATH/package/st/Config.in"
 	source "$BR2_EXTERNAL_COREP4X_PATH/package/tinyx/Config.in"
 	source "$BR2_EXTERNAL_COREP4X_PATH/package/wifid/Config.in"
-	source "$BR2_EXTERNAL_COREP4X_PATH/package/xwifi/Config.in"
 endmenu

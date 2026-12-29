@@ -64,15 +64,18 @@ struct sys_state {
 	struct svc_entry svcs[SYS_MAX_SVCS];
 	int nsvcs;
 
-	/* Power & 2-stage sleep */
+	/* Power & sleep */
 	int pmic_avail;
 	int pwr_src;      /* 0=5VIN, 1=5VINOUT, 2=BAT */
 	int vbat_mv;
 	int vin_mv;
 	int v5inout_mv;
-	int sleep1_sec;   /* Stage 1: Screen Off idle timeout (0=Off) */
-	int sleep2_sec;   /* Stage 2: M5PM1 Standby timeout after Stage 1 (0=Off) */
-	int sleep_on_usb; /* 0=Keep awake on USB, 1=Allow standby */
+	int cpu_freq_avail;
+	int cpu_cur_mhz;
+	char cpu_gov[20];
+	int sleep1_sec;   /* Light Sleep idle timeout (0=Off) */
+	int sleep2_sec;   /* Deep Sleep timeout after Light Sleep (0=Off) */
+	int sleep_on_usb; /* 0=Keep awake on USB, 1=Allow sleep */
 	int wake_rtc_min; /* 0=Off, or minutes for RTC wake alarm */
 
 	char status[80];
@@ -106,7 +109,8 @@ int sys_cycle_tz(struct sys_state *s, int dir);
 int sys_svc_toggle_boot(struct sys_state *s, int idx);
 int sys_svc_toggle_run(struct sys_state *s, int idx);
 
-/* Power & 2-stage sleep */
+/* Power & sleep */
+int sys_cycle_cpu_gov(struct sys_state *s, int dir);
 int sys_cycle_sleep1(struct sys_state *s, int dir);
 int sys_cycle_sleep2(struct sys_state *s, int dir);
 int sys_toggle_sleep_on_usb(struct sys_state *s);

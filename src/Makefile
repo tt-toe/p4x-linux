@@ -64,7 +64,7 @@ sd-config: $(BUILDROOT_DIR)/Makefile sync
 
 sd-image: $(SD_OUT_DIR)/.config
 	$(SD_BUILDROOT_MAKE)
-	@printf '\nOutput MicroSD image: %s/images/corep4x-microsd.img\n' "$(SD_OUT_DIR)"
+	@printf '\nOutput MicroSD image: %s/images/p4-corep4x_microsd.img\n' "$(SD_OUT_DIR)"
 
 clean:
 	rm -rf "$(OUT_DIR)" "$(SD_OUT_DIR)"
@@ -75,5 +75,5 @@ help:
 		'  make -C src bootstrap   Clone Buildroot into src/buildroot' \
 		'  make -C src sync        Sync src/ raw sources to br2-external-corep4x/' \
 		'  make -C src image       Build p4-corep4x_full_flash.bin (compact image for the 16 MiB flash)' \
-		'  make -C src sd-image    Build corep4x-microsd.img (TinyX/Xfbdev + dwm + st)' \
+		'  make -C src sd-image    Build p4-corep4x_microsd.img (TinyX/Xfbdev + dwm + st)' \
 		'  make -C src linux       Build kernel only'

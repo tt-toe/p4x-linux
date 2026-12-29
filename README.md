@@ -54,7 +54,7 @@ Unverified: RTC, Ethernet and IMU.
 | Onboard  | IR TX/RX                                          | ⬜     |                                           |
 | Power    | Power-off / Deep Sleep via M5PM1                  | ✅     | `poweroff`, M5PM1 L1 standby              |
 | Power    | Battery voltage / power source telemetry          | 🟡     | M5PM1 sysfs (`vbat_mv`/`vin_mv`/`pwr_src`); no `power_supply` class yet |
-| Power    | Suspend / CPU frequency scaling                   | 🟡     | Hardware Light Sleep (`mem`) ✅; CPU freq scaling ⬜ |
+| Power    | Suspend / CPU frequency scaling                   | ✅     | Hardware Light Sleep (`mem`) + `cpufreq` (200/400 MHz) |
 | System   | Configuration UI (`config-x11` / `config-tui`)    | ✅     | 2-pane 480x480 GUI & TUI                  |
 | System   | Firmware updates from Linux                       | ⬜     |                                           |
 | System   | Root filesystem on microSD                        | ✅     | X11 image (`make sd-image`)               |
@@ -74,13 +74,15 @@ Unverified: RTC, Ethernet and IMU.
 
 ```sh
 make -C src bootstrap   # Fetch the pinned version of Buildroot into src/buildroot (first time only)
-make image              # Build the full image
+make image              # Build the internal 16 MiB flash image
+make sd-image           # Build the optional X11 microSD image
 ```
 
-This downloads and builds the toolchain, kernel, and rootfs, producing the final binary image at:
+This downloads and builds the toolchain, kernel, and rootfs, producing the binary images at:
 
 ```
 src/out-corep4x/images/p4-corep4x_full_flash.bin
+src/out-corep4x-x11-sd/images/p4-corep4x_microsd.img
 ```
 
 Other targets:
@@ -93,14 +95,29 @@ To rebuild them from source using the Buildroot toolchain, run `make image` then
 
 ## Flashing to CoreP4X
 
-1. Connect the CoreP4X **USB-C port(Data/Pwrin)** to your PC. It will appear as a USB Serial/JTAG device (typically `/dev/ttyACM0` on Linux). Grant access by running `sudo chmod 666 /dev/ttyACM0` or adding yourself to the `uucp` / `dialout` group.
-2. Flash the image:
+Prebuilt images (v0.2) can be downloaded directly without building from source:
+
+- **Internal 16 MiB Flash (required)**:
+  [p4-corep4x_full_flash.bin](https://github.com/tt-toe/p4x-linux/releases/download/v0.2/p4-corep4x_full_flash.bin)
+- **microSD X11 image (optional, for X11 / dwm / st / OpenSSH / ALSA)**:
+  [p4-corep4x_microsd.img](https://github.com/tt-toe/p4x-linux/releases/download/v0.2/p4-corep4x_microsd.img)
+
+For step-by-step installation instructions on **Windows, macOS, and Linux**, see **[INSTALL.md](./INSTALL.md)**.
+
+Quick start on Linux:
+
+1. Connect the CoreP4X **USB-C port (Data/Pwrin)** to your PC. It will appear as a USB Serial/JTAG device (typically `/dev/ttyACM0`). Grant access by running `sudo chmod 666 /dev/ttyACM0` or adding yourself to the `uucp` / `dialout` group.
+2. Flash the internal flash image:
    ```sh
    esptool --chip esp32p4 --port /dev/ttyACM0 --baud 460800 \
-     write-flash 0x0 src/out-corep4x/images/p4-corep4x_full_flash.bin
+     write-flash 0x0 p4-corep4x_full_flash.bin
    ```
-   - esptool automatically enters download mode over USB Serial/JTAG. If this fails, hold down the power button to enter download mode manually and retry.
-3. After flashing, reset the device (press the reset button or replug the USB cable). Linux will boot in about 10 seconds.
+   - `esptool` automatically enters download mode over USB Serial/JTAG. If this fails, hold down the boot/power button to enter download mode manually and retry (or pass `--no-stub --baud 115200`).
+3. *(Optional)* Write `p4-corep4x_microsd.img` to a microSD card (2 GB or larger) and insert it into CoreP4X:
+   ```sh
+   sudo dd if=p4-corep4x_microsd.img of=/dev/sdX bs=4M conv=fsync status=progress
+   ```
+4. After flashing, reset the device (press the reset button or replug the USB cable). Linux will boot in about 10 seconds.
 
 ## Usage
 
@@ -124,8 +141,9 @@ To rebuild them from source using the Buildroot toolchain, run `make image` then
 
 ## Documentation
 
-Design documents for developers and AI agents are located in [`docs/`](./docs/).
-See [`AGENTS.md`](./AGENTS.md) for repository guidelines and conventions.
+- Installation guide (Windows / macOS / Linux): [`INSTALL.md`](./INSTALL.md)
+- Design documents for developers and AI agents: [`docs/`](./docs/)
+- Repository guidelines and conventions: [`AGENTS.md`](./AGENTS.md)
 
 ## License
 

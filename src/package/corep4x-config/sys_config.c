@@ -29,6 +29,10 @@ static const char *const tz_presets[] = {
 	"UTC", "JST-9", "EST5EDT", "PST8PDT", "CET-1CEST",
 };
 
+static const char *const cpu_gov_presets[] = {
+	"ondemand", "performance", "powersave",
+};
+
 static const int sleep1_presets[] = { 0, 30, 60, 120, 300, 600, 900 };
 static const int sleep2_presets[] = { 0, 60, 300, 600, 1800, 3600 };
 static const int wake_rtc_presets[] = { 0, 5, 15, 30, 60 };
@@ -422,6 +426,19 @@ void sys_refresh(struct sys_state *s)
 		snprintf(s->bt_addr, sizeof(s->bt_addr), "02:00:00:00:00:01");
 	}
 
+	/* CPU frequency scaling */
+	s->cpu_freq_avail = 0;
+	s->cpu_cur_mhz = 400;
+	snprintf(s->cpu_gov, sizeof(s->cpu_gov), "ondemand");
+	mkpath(p, sizeof(p), "/sys/devices/system/cpu/cpufreq/policy0/scaling_governor");
+	if (read_str_file(p, s->cpu_gov, sizeof(s->cpu_gov)) == 0 && s->cpu_gov[0]) {
+		int khz = 0;
+		s->cpu_freq_avail = 1;
+		mkpath(p, sizeof(p), "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq");
+		if (read_int_file(p, &khz) == 0 && khz > 0)
+			s->cpu_cur_mhz = khz / 1000;
+	}
+
 	/* M5PM1 PMIC telemetry (scan *-006e across I2C buses) */
 	s->pmic_avail = 0;
 	mkpath(p, sizeof(p), "/sys/bus/i2c/devices");
@@ -812,6 +829,27 @@ static int cycle_int(const int *arr, int n, int cur, int dir)
 		}
 	}
 	return arr[(idx + (dir >= 0 ? 1 : n - 1)) % n];
+}
+
+int sys_cycle_cpu_gov(struct sys_state *s, int dir)
+{
+	int i, cur = 0, next;
+
+	for (i = 0; i < LEN(cpu_gov_presets); i++) {
+		if (!strcmp(s->cpu_gov, cpu_gov_presets[i])) {
+			cur = i;
+			break;
+		}
+	}
+	next = (cur + (dir >= 0 ? 1 : LEN(cpu_gov_presets) - 1)) % LEN(cpu_gov_presets);
+	if (run_helper(s, "set-cpugov", cpu_gov_presets[next], NULL, NULL) == 0) {
+		snprintf(s->cpu_gov, sizeof(s->cpu_gov), "%s", cpu_gov_presets[next]);
+		sys_refresh(s);
+		snprintf(s->status, sizeof(s->status), "CPU Governor: %s (%d MHz)",
+			 s->cpu_gov, s->cpu_cur_mhz);
+		return 0;
+	}
+	return -1;
 }
 
 int sys_cycle_sleep1(struct sys_state *s, int dir)

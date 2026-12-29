@@ -54,7 +54,7 @@
 | 内蔵モジュール | IR送受信                                               | ⬜   |                           |
 | 電源           | M5PM1による電源オフ / Deep Sleep                       | ✅   | `poweroff`、M5PM1 L1 スタンバイ |
 | 電源           | バッテリー電圧 / 給電元取得                            | 🟡   | M5PM1 sysfs（`vbat_mv`/`vin_mv`/`pwr_src`）、`power_supply` クラス未対応 |
-| 電源           | サスペンド / CPUクロック制御                           | 🟡   | ハードウェア Light Sleep（`mem`）✅、CPUクロック制御 ⬜ |
+| 電源           | サスペンド / CPUクロック制御                           | ✅   | ハードウェア Light Sleep（`mem`）＋ `cpufreq`（200/400 MHz） |
 | システム       | 設定UI（`config-x11` / `config-tui`）                  | ✅   | 480x480 2ペイン GUI / TUI |
 | システム       | Linux からのファームウェア更新                         | ⬜   |                           |
 | システム       | マイクロSD上ファイルシステム                           | ✅   | X11イメージ（`make sd-image`） |
@@ -74,13 +74,15 @@
 
 ```sh
 make -C src bootstrap   # 固定バージョンのBuildrootをsrc/buildrootに取得（初回のみ）
-make image              # 全体をビルド
+make image              # 本体 16 MiB フラッシュ用イメージをビルド
+make sd-image           # オプションの X11 microSD イメージをビルド
 ```
 
-上記コマンドでツールチェーン・カーネル・rootfs のダウンロードとビルドを実施、完成物は下記binイメージです:
+上記コマンドでツールチェーン・カーネル・rootfs のダウンロードとビルドを実施、完成物は以下のイメージです:
 
 ```
 src/out-corep4x/images/p4-corep4x_full_flash.bin
+src/out-corep4x-x11-sd/images/p4-corep4x_microsd.img
 ```
 
 その他のコマンド:
@@ -93,14 +95,29 @@ ESP32-P4 rev v3.x用のビルド済みSPL/U-Bootは `src/board/m5stack-corep4x/f
 
 ## CoreP4X への導入
 
-1. CoreP4Xの**USB-C ポート(Data/Pwrin)**をPCに接続すると、USB Serial/JTAGデバイスとして認識されます（Linuxでは通常 `/dev/ttyACM0`）。`sudo chmod 666 /dev/ttyACM0` を実行するか、自身を `uucp` / `dialout` グループに追加してアクセス権限を得ます。
-2. イメージ書き込み:
+ソースからビルドせずに、リリース済みイメージ（v0.2）をダウンロードして書き込むこともできます:
+
+- **本体 16 MiB フラッシュ用イメージ（必須）**:
+  [p4-corep4x_full_flash.bin](https://github.com/tt-toe/p4x-linux/releases/download/v0.2/p4-corep4x_full_flash.bin)
+- **microSD 用 X11 イメージ（任意: X11 / dwm / st / OpenSSH / ALSA）**:
+  [p4-corep4x_microsd.img](https://github.com/tt-toe/p4x-linux/releases/download/v0.2/p4-corep4x_microsd.img)
+
+**Windows・macOS・Linux それぞれの詳細な導入手順は [INSTALL.ja.md](./INSTALL.ja.md) を参照してください。**
+
+Linux での簡易手順:
+
+1. CoreP4X の **USB-C ポート (Data/Pwrin)** を PC に接続すると、USB Serial/JTAG デバイスとして認識されます（通常 `/dev/ttyACM0`）。`sudo chmod 666 /dev/ttyACM0` を実行するか、自身を `uucp` / `dialout` グループに追加してアクセス権限を得ます。
+2. フラッシュイメージ書き込み:
    ```sh
    esptool --chip esp32p4 --port /dev/ttyACM0 --baud 460800 \
-     write-flash 0x0 src/out-corep4x/images/p4-corep4x_full_flash.bin
+     write-flash 0x0 p4-corep4x_full_flash.bin
    ```
-   - esptoolはUSB Serial/JTAG経由で自動的にダウンロードモードに入ります。失敗する場合は、電源ボタンを長押ししてダウンロードモードに入れてから再実行してください。
-3. 書き込み後、リセット（ボタン押し、またはUSBケーブルの抜き差し）すると約10秒でLinuxが起動します。
+   - `esptool` は USB Serial/JTAG 経由で自動的にダウンロードモードに入ります。失敗する場合は、電源ボタン長押し等でダウンロードモードに入れてから再実行してください（環境によっては `--no-stub --baud 115200` を指定）。
+3. *(任意)* `p4-corep4x_microsd.img` を microSD カード（2 GB 以上）へ書き込み、CoreP4X へ挿入します:
+   ```sh
+   sudo dd if=p4-corep4x_microsd.img of=/dev/sdX bs=4M conv=fsync status=progress
+   ```
+4. 書き込み後、リセット（リセットボタン押し、または USB ケーブルの抜き差し）すると約 10 秒で Linux が起動します。
 
 ## 使い方
 
@@ -124,8 +141,9 @@ ESP32-P4 rev v3.x用のビルド済みSPL/U-Bootは `src/board/m5stack-corep4x/f
 
 ## ドキュメント
 
-開発者・AIエージェント向けの設計資料は [`docs/`](./docs/)にあります。
-リポジトリの運用ルールは[`AGENTS.md`](./AGENTS.md)を参照してください。
+- インストール手順（Windows / macOS / Linux）: [`INSTALL.ja.md`](./INSTALL.ja.md)
+- 開発者・AIエージェント向けの設計資料: [`docs/`](./docs/)
+- リポジトリの運用ルール: [`AGENTS.md`](./AGENTS.md)
 
 ## ライセンス
 

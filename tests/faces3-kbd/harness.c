@@ -284,6 +284,17 @@ int main(void)
 	g_mcu.pressed_rows[1] = 0;
 	step_work(kbd, 25);
 
+	/* 6b. SYM + 0 -> KEY_ESC */
+	clear_events();
+	g_mcu.pressed_mod = FACES3_MOD_SYM;
+	g_mcu.pressed_rows[2] = BIT(8); /* 0 -> ESC */
+	step_work(kbd, 25);
+	expect_true(has_event(KEY_ESC, 1) && !has_event(KEY_LEFTSHIFT, 1),
+		    "SYM+0 emits KEY_ESC");
+	g_mcu.pressed_rows[2] = 0;
+	g_mcu.pressed_mod = 0;
+	step_work(kbd, 25);
+
 	/* 7. FN navigation: K+FN -> KEY_UP, Z+FN -> KEY_TAB, G+FN -> KEY_ESC */
 	clear_events();
 	g_mcu.pressed_mod = FACES3_MOD_FN;

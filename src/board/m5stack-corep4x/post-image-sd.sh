@@ -4,7 +4,7 @@ set -eu
 
 images="$1"
 ext4="${images}/rootfs.ext4"
-img="${images}/corep4x-microsd.img"
+img="${images}/p4-corep4x_microsd.img"
 
 if [ ! -f "${ext4}" ]; then
 	printf 'ERROR: rootfs.ext4 not found: %s\n' "${ext4}" >&2

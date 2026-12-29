@@ -65,7 +65,7 @@ Physical matrix (logical columns 0..9):
 
 | Layer | Row 0 | Row 1 | Row 2 |
 |---|---|---|---|
-| SYM | `# 1 2 3 ( ) _ - + @` | `* 4 5 6 / : ; ' " Delete` | `7 8 9 ? ! , .` (none) `0 Space` |
+| SYM | `# 1 2 3 ( ) _ - + @` | `* 4 5 6 / : ; ' " Delete` | `7 8 9 ? ! , .` (none) `Esc Space` |
 | FN | `` ~ ^ & ` < > { } [ ] `` | `\| = \ % Esc` (none) (none) `Up Insert BS` | `Tab Home End PgUp PgDn Left Down Right 0 Space` |
 
 - `aA`, `SYM` and `FN` each support three states: hold (active while held), single tap

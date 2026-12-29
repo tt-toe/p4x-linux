@@ -154,7 +154,7 @@ static int item_count(int cat)
 	case CAT_AUDIO: return 4;
 	case CAT_SYSTEM: return 6;
 	case CAT_SERVICES: return sys_st.nsvcs;
-	case CAT_POWER: return 8;
+	case CAT_POWER: return 9;
 	}
 	return 0;
 }
@@ -537,35 +537,42 @@ static void draw_cat_content(void)
 			draw_kv_row(y, s, e->name, buf1, e->running ? C_GOOD : C_DIM);
 		} else if (cur_cat == CAT_POWER) {
 			if (i == 0) {
+				if (sys_st.cpu_freq_avail)
+					snprintf(buf1, sizeof(buf1), "%s (%d MHz)",
+						 sys_st.cpu_gov, sys_st.cpu_cur_mhz);
+				else
+					snprintf(buf1, sizeof(buf1), "N/A");
+				draw_kv_row(y, s, "CPU Governor", buf1, C_FG);
+			} else if (i == 1) {
 				sys_fmt_duration(sys_st.sleep1_sec, buf1, sizeof(buf1));
 				draw_kv_row(y, s, "Light Sleep", buf1, C_FG);
-			} else if (i == 1) {
+			} else if (i == 2) {
 				sys_fmt_duration(sys_st.sleep2_sec, buf1, sizeof(buf1));
 				draw_kv_row(y, s, "Deep Sleep", buf1, C_FG);
-			} else if (i == 2) {
+			} else if (i == 3) {
 				draw_kv_row(y, s, "Sleep on USB",
 					    sys_st.sleep_on_usb ? "Allow" : "Keep Awake",
 					    sys_st.sleep_on_usb ? C_BAD : C_GOOD);
-			} else if (i == 3) {
+			} else if (i == 4) {
 				if (sys_st.wake_rtc_min > 0)
 					snprintf(buf1, sizeof(buf1), "%dm", sys_st.wake_rtc_min);
 				else
 					snprintf(buf1, sizeof(buf1), "Off");
 				draw_kv_row(y, s, "RTC Wake Timer", buf1, C_FG);
-			} else if (i == 4) {
-				draw_kv_row(y, s, "Sleep Now", "[Light Sleep]", C_SEL);
 			} else if (i == 5) {
-				snprintf(buf2, sizeof(buf2), "%s",
-					 confirm_power == 5 ? "Confirm Deep Sleep?" : "[Deep Sleep]");
-				draw_kv_row(y, s, "Deep Sleep Now", buf2,
-					    confirm_power == 5 ? C_BAD : C_SEL);
+				draw_kv_row(y, s, "Sleep Now", "[Light Sleep]", C_SEL);
 			} else if (i == 6) {
+				snprintf(buf2, sizeof(buf2), "%s",
+					 confirm_power == 6 ? "Confirm Deep Sleep?" : "[Deep Sleep]");
+				draw_kv_row(y, s, "Deep Sleep Now", buf2,
+					    confirm_power == 6 ? C_BAD : C_SEL);
+			} else if (i == 7) {
 				draw_kv_row(y, s, "Reboot System",
-					    confirm_power == 6 ? "Confirm Reboot?" : "[Reboot]",
-					    confirm_power == 6 ? C_BAD : C_BAD);
+					    confirm_power == 7 ? "Confirm Reboot?" : "[Reboot]",
+					    C_BAD);
 			} else {
 				draw_kv_row(y, s, "Power Off",
-					    confirm_power == 7 ? "Confirm Off?" : "[Power Off]",
+					    confirm_power == 8 ? "Confirm Off?" : "[Power Off]",
 					    C_BAD);
 			}
 		}
@@ -668,13 +675,15 @@ static void adjust_item(int dir)
 		if (sel == 2)
 			sys_cycle_tz(&sys_st, dir);
 	} else if (cur_cat == CAT_POWER) {
-		if (sel == 0)
-			sys_cycle_sleep1(&sys_st, dir);
+		if (sel == 0 && sys_st.cpu_freq_avail)
+			sys_cycle_cpu_gov(&sys_st, dir);
 		else if (sel == 1)
-			sys_cycle_sleep2(&sys_st, dir);
+			sys_cycle_sleep1(&sys_st, dir);
 		else if (sel == 2)
-			sys_toggle_sleep_on_usb(&sys_st);
+			sys_cycle_sleep2(&sys_st, dir);
 		else if (sel == 3)
+			sys_toggle_sleep_on_usb(&sys_st);
+		else if (sel == 4)
 			sys_cycle_wake_rtc(&sys_st, dir);
 	}
 }
@@ -743,14 +752,14 @@ static void activate_item(void)
 	} else if (cur_cat == CAT_SERVICES) {
 		sys_svc_toggle_boot(&sys_st, sel);
 	} else if (cur_cat == CAT_POWER) {
-		if (sel <= 3) {
+		if (sel <= 4) {
 			adjust_item(+1);
-		} else if (sel == 4) {
+		} else if (sel == 5) {
 			confirm_power = 0;
 			sys_trigger_sleep1(&sys_st);
-		} else if (sel == 5 || sel == 6 || sel == 7) {
+		} else if (sel == 6 || sel == 7 || sel == 8) {
 			if (confirm_power == sel) {
-				const char *act = sel == 5 ? "standby" : sel == 6 ? "reboot" : "poweroff";
+				const char *act = sel == 6 ? "standby" : sel == 7 ? "reboot" : "poweroff";
 				confirm_power = 0;
 				sys_trigger_power(&sys_st, act);
 			} else {

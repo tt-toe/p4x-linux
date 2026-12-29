@@ -118,6 +118,15 @@ CONFIG_BT_LE=y
 CONFIG_EXFAT_FS=y
 CONFIG_EXFAT_DEFAULT_IOCHARSET="utf8"
 
+# CPU frequency scaling (ESP32-P4 rev3 CPLL divider: 100 / 200 / 400 MHz)
+CONFIG_CPU_FREQ=y
+CONFIG_CPU_FREQ_STAT=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y
+CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
+CONFIG_CPU_FREQ_GOV_POWERSAVE=y
+CONFIG_CPU_FREQ_GOV_USERSPACE=y
+CONFIG_CPU_FREQ_GOV_ONDEMAND=y
+
 # Flash size: drop features nothing on the board uses (the XIP kernel is
 # stored uncompressed, so every byte lands in flash).
 # CONFIG_SWAP is not set

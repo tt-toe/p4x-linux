@@ -15,6 +15,6 @@ config BR2_PACKAGE_COREP4X_CONFIG_X11
 	select BR2_PACKAGE_FREETYPE
 	help
 	  Lightweight Xlib + Xft 2-pane 480x480 configuration dialog
-	  (config-x11, with xwifi compatibility symlink).
+	  (config-x11).
 
 endif

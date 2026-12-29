@@ -674,6 +674,30 @@ static int cmd_bt_scan(void)
 	return 0;
 }
 
+static int cmd_set_cpugov(const char *gov)
+{
+	char etc[160], dir[200], p[220];
+	FILE *f;
+
+	if (strcmp(gov, "ondemand") != 0 && strcmp(gov, "performance") != 0 &&
+	    strcmp(gov, "powersave") != 0)
+		return 1;
+	snprintf(p, sizeof(p), "%s/sys/devices/system/cpu/cpufreq/policy0/scaling_governor",
+		 cfg_root());
+	f = fopen(p, "w");
+	if (f) {
+		fprintf(f, "%s\n", gov);
+		fclose(f);
+	} else if (!cfg_root()[0]) {
+		return 1;
+	}
+	get_etc_dir(etc, sizeof(etc));
+	snprintf(dir, sizeof(dir), "%s/conf.d", etc);
+	mkdir(dir, 0755);
+	snprintf(p, sizeof(p), "%s/corep4x", dir);
+	return update_kv_file(p, "CPU_GOV", gov) == 0 ? 0 : 1;
+}
+
 static int cmd_sleep1(void)
 {
 	if (cfg_root()[0]) {
@@ -735,6 +759,8 @@ int main(int argc, char **argv)
 		return cmd_set_backlight(argv[2]);
 	if (!strcmp(argv[1], "set-audio") && argc == 4)
 		return cmd_set_audio(argv[2], argv[3]);
+	if (!strcmp(argv[1], "set-cpugov") && argc == 3)
+		return cmd_set_cpugov(argv[2]);
 	if (!strcmp(argv[1], "bt-power") && argc == 3)
 		return cmd_bt_power(argv[2]);
 	if (!strcmp(argv[1], "bt-scan") && argc == 2)

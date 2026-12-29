@@ -73,7 +73,7 @@ session sees the same directories.
 the end of the card. It needs `mke2fs` from the current card image, stops X while it runs,
 and refuses to touch a card that holds anything unexpected there.
 
-**After writing `corep4x-microsd.img` to the card again, run `corep4x-data-setup create`
+**After writing `p4-corep4x_microsd.img` to the card again, run `corep4x-data-setup create`
 again.** The image replaces the partition table but does not reach 1 GiB, so the command
 only puts the entry back and keeps the files. Files in partition 1 are lost, as before.
 

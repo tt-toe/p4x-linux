@@ -18,6 +18,7 @@
  */
 #define pr_fmt(fmt) "esp32p4-pm: " fmt
 
+#include <linux/cpufreq.h>
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
@@ -26,6 +27,7 @@
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/spinlock.h>
 #include <linux/suspend.h>
 #include <linux/sysfs.h>
 
@@ -36,6 +38,22 @@
 #define P4_CACHE_SYNC_BASE		0x3ff10098u
 #define P4_PM_LPRAM_ADDR		0x50109000u
 #define P4_PM_LPRAM_MAX			0x00000400u
+#define P4_HP_CLKRST_BASE		0x500e6000u
+
+/* HP_SYS_CLKRST root clock divider registers (ESP32-P4 hw_ver3) */
+#define CLKRST_ROOT_CLK_CTRL0		0x04
+#define CLKRST_ROOT_CLK_CTRL1		0x08
+#define CLKRST_ROOT_CLK_CTRL2		0x0c
+#define CLKRST_SOC_DIV_UPDATE		BIT(4)
+#define CLKRST_CPU_DIV_SHIFT		5
+#define CLKRST_CPU_DIV_MASK		(0xffu << 5)
+#define CLKRST_CPU_NUM_MASK		(0xffu << 13)
+#define CLKRST_CPU_DEN_MASK		(0xffu << 21)
+#define CLKRST_MEM_DIV_MASK		0xffu
+#define CLKRST_SYS_DIV_SHIFT		24
+#define CLKRST_SYS_DIV_MASK		(0xffu << 24)
+#define CLKRST_APB_DIV_SHIFT		16
+#define CLKRST_APB_DIV_MASK		(0xffu << 16)
 
 /* PMU HP_ACTIVE registers (hw_ver3 pmu_reg.h) */
 #define PMU_HP_ACTIVE_DIG_POWER		0x000
@@ -488,6 +506,135 @@ static const struct attribute_group p4_pm_attr_group = {
 	.attrs = p4_pm_attrs,
 };
 
+#ifdef CONFIG_CPU_FREQ
+extern spinlock_t esp32p4_clkrst_lock;
+static void __iomem *p4_clkrst;
+static unsigned int p4_cur_khz = 400000;
+
+/*
+ * ESP32-P4 rev3 CPLL = 400 MHz operating points (ESP-IDF rtc_clk.c):
+ *   400 MHz: cpu_div=1, mem_div=2 (200 MHz), sys_div=1 (200 MHz), apb_div=2 (100 MHz)
+ *   200 MHz: cpu_div=2, mem_div=1 (200 MHz), sys_div=1 (200 MHz), apb_div=2 (100 MHz)
+ * MEM_CLK (200 MHz), SYS_CLK (200 MHz), APB_CLK (100 MHz), SPLL/MPLL/SYSTIMER
+ * all stay at their nominal frequencies across both operating points.
+ * (100 MHz drops MEM_CLK/SYS_CLK to 100 MHz and triggers bus faults under active
+ * SMP + PSRAM + DSI VDMA traffic, so it is intentionally omitted.)
+ */
+struct p4_opp {
+	unsigned int freq_khz;
+	u8 cpu_div;
+	u8 mem_div;
+	u8 sys_div;
+	u8 apb_div;
+};
+
+static const struct p4_opp p4_opps[] = {
+	{ 200000, 2, 1, 1, 2 },
+	{ 400000, 1, 2, 1, 2 },
+};
+
+static struct cpufreq_frequency_table p4_freq_table[] = {
+	{ .driver_data = 0, .frequency = 200000 },
+	{ .driver_data = 1, .frequency = 400000 },
+	{ .frequency = CPUFREQ_TABLE_END },
+};
+
+static void p4_clk_bus_update(void)
+{
+	u32 v = readl(p4_clkrst + CLKRST_ROOT_CLK_CTRL0);
+	int i;
+
+	writel(v | CLKRST_SOC_DIV_UPDATE, p4_clkrst + CLKRST_ROOT_CLK_CTRL0);
+	for (i = 0; i < 1000; i++) {
+		if (!(readl(p4_clkrst + CLKRST_ROOT_CLK_CTRL0) & CLKRST_SOC_DIV_UPDATE))
+			break;
+		cpu_relax();
+	}
+}
+
+static void p4_clk_set_cpu_div(u8 div)
+{
+	u32 v = readl(p4_clkrst + CLKRST_ROOT_CLK_CTRL0);
+
+	v &= ~(CLKRST_CPU_DIV_MASK | CLKRST_CPU_NUM_MASK | CLKRST_CPU_DEN_MASK);
+	v |= (u32)(div - 1) << CLKRST_CPU_DIV_SHIFT;
+	writel(v, p4_clkrst + CLKRST_ROOT_CLK_CTRL0);
+}
+
+static void p4_clk_set_mem_div(u8 div)
+{
+	u32 v = readl(p4_clkrst + CLKRST_ROOT_CLK_CTRL1);
+
+	v = (v & ~CLKRST_MEM_DIV_MASK) | (u32)(div - 1);
+	writel(v, p4_clkrst + CLKRST_ROOT_CLK_CTRL1);
+}
+
+static unsigned int p4_cpufreq_get(unsigned int cpu)
+{
+	u32 r0, cpu_div;
+
+	if (!p4_clkrst)
+		return p4_cur_khz;
+	r0 = readl(p4_clkrst + CLKRST_ROOT_CLK_CTRL0);
+	cpu_div = ((r0 & CLKRST_CPU_DIV_MASK) >> CLKRST_CPU_DIV_SHIFT) + 1;
+	return cpu_div ? (400000u / cpu_div) : 400000u;
+}
+
+static int p4_cpufreq_target_index(struct cpufreq_policy *policy, unsigned int index)
+{
+	const struct p4_opp *opp;
+	unsigned long flags;
+	unsigned int cur_khz;
+
+	if (index >= ARRAY_SIZE(p4_opps))
+		return -EINVAL;
+	opp = &p4_opps[index];
+
+	spin_lock_irqsave(&esp32p4_clkrst_lock, flags);
+	cur_khz = p4_cpufreq_get(0);
+	if (opp->freq_khz == cur_khz) {
+		spin_unlock_irqrestore(&esp32p4_clkrst_lock, flags);
+		return 0;
+	}
+	/*
+	 * Match ESP-IDF rtc_clk.c ordering so MEM_CLK never exceeds 200 MHz.
+	 * SYS_DIV (1) and APB_DIV (2) remain untouched across 200/400 MHz.
+	 */
+	if (opp->freq_khz > cur_khz) {
+		p4_clk_set_mem_div(opp->mem_div);
+		p4_clk_bus_update();
+		p4_clk_set_cpu_div(opp->cpu_div);
+		p4_clk_bus_update();
+	} else {
+		p4_clk_set_cpu_div(opp->cpu_div);
+		p4_clk_bus_update();
+		p4_clk_set_mem_div(opp->mem_div);
+		p4_clk_bus_update();
+	}
+	p4_cur_khz = opp->freq_khz;
+	spin_unlock_irqrestore(&esp32p4_clkrst_lock, flags);
+	return 0;
+}
+
+static int p4_cpufreq_init(struct cpufreq_policy *policy)
+{
+	/* Both HP cores share a single root CPU clock divider */
+	cpumask_copy(policy->cpus, cpu_possible_mask);
+	policy->cpuinfo.transition_latency = 50000; /* 50 us */
+	policy->freq_table = p4_freq_table;
+	return 0;
+}
+
+static struct cpufreq_driver esp32p4_cpufreq_driver = {
+	.name		= "esp32p4-cpufreq",
+	.flags		= CPUFREQ_NEED_INITIAL_FREQ_CHECK,
+	.verify		= cpufreq_generic_frequency_table_verify,
+	.target_index	= p4_cpufreq_target_index,
+	.get		= p4_cpufreq_get,
+	.init		= p4_cpufreq_init,
+};
+#endif /* CONFIG_CPU_FREQ */
+
 static int __init esp32p4_pm_init(void)
 {
 	int ret;
@@ -521,6 +668,19 @@ static int __init esp32p4_pm_init(void)
 
 	pr_info("ESP32-P4 rev3 Clock-Gating Light Sleep registered (LP SRAM stub %zu bytes)\n",
 		(size_t)(esp32p4_lpram_sleep_stub_end - esp32p4_lpram_sleep_stub));
+
+#ifdef CONFIG_CPU_FREQ
+	p4_clkrst = ioremap(P4_HP_CLKRST_BASE, 0x40);
+	if (p4_clkrst) {
+		p4_cur_khz = p4_cpufreq_get(0);
+		ret = cpufreq_register_driver(&esp32p4_cpufreq_driver);
+		if (ret)
+			pr_warn("failed to register esp32p4-cpufreq: %d\n", ret);
+		else
+			pr_info("esp32p4-cpufreq registered (200/400 MHz, boot=%u kHz)\n",
+				p4_cur_khz);
+	}
+#endif
 	return 0;
 }
 late_initcall(esp32p4_pm_init);

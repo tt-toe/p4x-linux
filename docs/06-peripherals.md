@@ -155,10 +155,12 @@ else works without the module; `wifictl` then says `no-module`.
 
 ### 9.1 Use
 
-- X: **touch `Wi-Fi` at the top right, or press Alt+w** (`xwifi`). Choose a network and
-  press Connect. Keys: Up/Down, Enter, `s` scan, `o` other (hidden) network, Esc.
-- Shell (root or a login user): `wifictl`, `wifictl scan`, `wifictl connect SSID -`
-  (asks for the password), `wifictl disconnect`, `wifictl forget SSID`.
+- X: **touch `Config` at the top right, or press Alt+w / Alt+c** (`config-x11`) and use
+  the **Wi-Fi** tab. Choose a network and press Connect. Keys: Up/Down, Enter, `s` scan,
+  `o` other (hidden) network, Esc.
+- Console / TUI: run `config-tui` (same **Wi-Fi** and **Bluetooth** tabs), or use the
+  CLI `wifictl`, `wifictl scan`, `wifictl connect SSID -` (asks for the password),
+  `wifictl disconnect`, `wifictl forget SSID`.
 - A network is saved when it has worked, and the strongest saved one is joined at boot and
   after a lost link. `/etc/wifi.conf` (flash, root only) has the passwords **in clear text**.
 - Open, WPA2 and WPA3 personal networks on 2.4 GHz. No WEP, no 802.1X.
@@ -176,7 +178,7 @@ else works without the module; `wifictl` then says `no-module`.
 |---|---|
 | Kernel driver (`ESP_HOSTED_SDIO`) | `src/drivers/net/esp-hosted/`, from esp-hosted-mcu 3.1.0 `host/linux/eh_host_linux_kmod/driver` (GPL-2.0), plus the 2.x format (§9.4) |
 | `wifid`, `wifictl` (one program, flash) | `src/package/wifid/`; service `wifi`; log `/run/wifid.log` |
-| `xwifi` (microSD image) | `src/package/xwifi/` |
+| `config-x11` (microSD image), `config-tui` (flash) | `src/package/corep4x-config/` (2-pane UI with Wi-Fi and Bluetooth tabs) |
 
 `wifid` codes the few RPC messages by hand (`rpc_v2.proto`), runs `udhcpc` and accepts
 commands on the abstract Unix socket `corep4x-wifi`, which also works from the X chroot.

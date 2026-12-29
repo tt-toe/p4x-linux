@@ -11,14 +11,14 @@ Touch was checked with a finger: corners, centre, a drag and two quick taps, see
 | Storage | Image | Content |
 |---|---|---|
 | internal 16 MiB flash | `p4-corep4x_full_flash.bin` | BusyBox base, OpenRC, `/usr/bin/startx-corep4x` |
-| microSD | `corep4x-microsd.img` (MBR + one ext4 partition) | static-pie musl: `Xfbdev`, `dwm`, `st`, the programs in §2.1, DejaVu Sans Mono, a kanji font and dictionary (§5) |
+| microSD | `p4-corep4x_microsd.img` (MBR + one ext4 partition) | static-pie musl: `Xfbdev`, `dwm`, `st`, the programs in §2.1, DejaVu Sans Mono, a kanji font and dictionary (§5) |
 
 ## 2. Build, write, run
 
 ```sh
 make -C src sd-image
-# -> src/out-corep4x-x11-sd/images/corep4x-microsd.img
-sudo dd if=src/out-corep4x-x11-sd/images/corep4x-microsd.img of=/dev/sdX bs=4M conv=fsync status=progress
+# -> src/out-corep4x-x11-sd/images/p4-corep4x_microsd.img
+sudo dd if=src/out-corep4x-x11-sd/images/p4-corep4x_microsd.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 This replaces the partition table; see [08](./08-openrc-and-packages.md) §2 for `/data`.
@@ -40,7 +40,7 @@ runs `/usr/bin/corep4x-x11-session` in it. dwm, st and their programs run as `us
 |---|---|
 | Terminals | `st` (starts with X), `xterm` (about 10 s to its prompt) |
 | Applications | `xcalc`, `xclock`, `xeyes`, `xlogo`, `xmessage` |
-| Config / Network | `config-x11` (`xwifi` symlink): touch `Config` at the top right or press Alt+w / Alt+c (2-pane 480x480 GUI: Wi-Fi, Display, Audio, System, Services, Power/2-stage sleep); `config-tui` (matching lightweight TUI); `ssh`, `scp`, `sftp` |
+| Config / Network | `config-x11`: touch `Config` at the top right or press Alt+w / Alt+c (2-pane 480x480 GUI: Wi-Fi, Bluetooth, Display, Audio, System, Services, Power); `config-tui` (matching lightweight TUI); `ssh`, `scp`, `sftp` |
 | Audio | `amixer`, `aplay`, `arecord` (moved from flash; boot-time audio init uses `corep4x-cfg` direct ALSA ioctls) |
 | Settings | `xset`, `xsetroot`, `xrdb`, `xmodmap` |
 | Inspection | `xdpyinfo`, `xprop`, `xwininfo`, `xev`, `xlsfonts`, `xkill` |
